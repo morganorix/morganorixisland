@@ -1,0 +1,12 @@
+[package]
+name = "pleamar-lint-rules"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+# Pinned to a tag: the same for everyone. Rules without options: no other dependency (no serde, no regex).
+pleamar-lint = { git = "https://github.com/morganorix/pleamar-lint.git", tag = "v0.4.1" }
+
+# A crate of its own, outside any workspace.
+[workspace]

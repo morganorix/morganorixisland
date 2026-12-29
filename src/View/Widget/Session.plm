@@ -1,0 +1,59 @@
+// Specific to the session: the suspend, lock, restart, shut down row (root page).
+// At rest, ⏻ alone; hovering it opens the fan (the three others come out of it toward the
+// left), which stays open while the pointer is in the row. Each button has its tint
+// (severity), mimes its action on hover and asks to be held (ActIcon `isHeld`).
+
+import "../Theme/Tokens.plm"
+import "../Theme/Icons.plm"
+import "../Theme/Type.plm"
+import "../Theme/Motion.plm"
+import "../Component/Controls.plm"
+
+library SessionUi {
+    let SESS_BUTTON  = 32              // one button: like "ACTUALISER", large
+    let SESS_STEP = SESS_BUTTON + SPACE_SMALL
+    let SESS_COUNT    = 4
+    let SESS_WIDTH    = SESS_COUNT * SESS_STEP - SPACE_SMALL
+    let TIP_X = 0 - SPACE_MEDIUM            // label: on the left of the open fan
+    let FAN_READY = 0.9             // share of the opening (spring without bounce) beyond which the buttons are in place
+
+    //  `act(n)`: n = rank of Session.ACTIONS; `isShut`: the panel is closed (the fan folds). Origin: top left corner of the open fan;
+    //  ⏻ on the right (SESS_WIDTH - SESS_BUTTON). The hover zones are under the buttons (the click goes
+    //  to the ActIcon, declared after).
+    component SessionRow(act: event, isShut: bool = false) {
+        prop fanProgress = 0
+        let fan = fanProgress > 0.5
+        // Active only once out of ⏻: a zone that activates under the pointer is
+        // "entered" there, then slides away without leaving it (the engine only rereads hover on movement):
+        // the buttons stayed tinted as if hovered.
+        prop fanIn = 0 ~settle
+        follow fanIn = fanProgress
+        let ready = fan and fanIn > FAN_READY
+        let mid = SESS_BUTTON / 2
+        size: SESS_WIDTH, SESS_BUTTON
+        zone box row_hit { from: 0, 0; size: SESS_WIDTH, SESS_BUTTON }
+        zone box tip_sleep { from: 0, 0; size: SESS_BUTTON, SESS_BUTTON; active: fan }
+        zone box tip_lock { from: SESS_STEP, 0; size: SESS_BUTTON, SESS_BUTTON; active: fan }
+        zone box tip_reboot { from: 2 * SESS_STEP, 0; size: SESS_BUTTON, SESS_BUTTON; active: fan }
+        zone box tip_off { from: SESS_WIDTH - SESS_BUTTON, 0; size: SESS_BUTTON, SESS_BUTTON }
+        on enter tip_off { fanProgress: 1 ~0ms }
+        on leave row_hit { fanProgress: 0 ~0ms }
+        on change isShut while isShut { fanProgress: 0 ~0ms }                  // panel closed: folded (reset to default)
+        Bloom(tip_sleep.hover > 0.5, TIP_X, mid, from: 0.5) { Body("Suspend", x: TIP_X, y: mid, ax: ALPHA_END, ay: ALPHA_MID) }
+        Bloom(tip_lock.hover > 0.5, TIP_X, mid, from: 0.5) { Body("Log out", x: TIP_X, y: mid, ax: ALPHA_END, ay: ALPHA_MID) }
+        Bloom(tip_reboot.hover > 0.5, TIP_X, mid, from: 0.5) { Body("Restart", x: TIP_X, y: mid, ax: ALPHA_END, ay: ALPHA_MID) }
+        Bloom(tip_off.hover > 0.5, TIP_X, mid, from: 0.5) { Body("Shut down", x: TIP_X, y: mid, ax: ALPHA_END, ay: ALPHA_MID) }
+        group { move: 0, 0
+            Reveal(fan, feel: gum, dx: (SESS_COUNT - 1) * SESS_STEP) { ActIcon(Icons.sleep, act, w: SESS_BUTTON, glyph: ICON_LARGE, arg: SESS_SLEEP, tone: cool, mime: MIME_TILT, isHeld: true, isEnabled: ready) }
+        }
+        group { move: SESS_STEP, 0
+            Reveal(fan, feel: gum, dx: 2 * SESS_STEP) { ActIcon(Icons.logout, act, w: SESS_BUTTON, glyph: ICON_LARGE, arg: SESS_LOCK, tone: warm, mime: MIME_OUT, isHeld: true, isEnabled: ready) }
+        }
+        group { move: 2 * SESS_STEP, 0
+            Reveal(fan, feel: gum, dx: SESS_STEP) { ActIcon(Icons.restart, act, w: SESS_BUTTON, glyph: ICON_LARGE, arg: SESS_REBOOT, tone: amber, mime: MIME_TURN, isHeld: true, isEnabled: ready) }
+        }
+        group { move: SESS_WIDTH - SESS_BUTTON, 0
+            ActIcon(Icons.power, act, w: SESS_BUTTON, glyph: ICON_LARGE, arg: SESS_OFF, tone: red, isPower: true, isHeld: true)
+        }
+    }
+}

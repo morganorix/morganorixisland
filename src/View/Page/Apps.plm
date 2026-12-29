@@ -1,0 +1,14 @@
+part PageApps {
+    // Applications page: the list of folders.
+    page apps "Applications" {
+        column pg_apps { at: PAGE_X, PAGE_Y
+            Page("APPLICATIONS", navigateBack) {
+                //  One folder per row (AppIndex.FOLDERS: icon by index), empty ones hidden; `f.rank` opens the folder.
+                for f in appFolders {
+                    Row(pick(f.rank, Icons.music, Icons.globe, Icons.gamepad, Icons.briefcase, Icons.code, Icons.cog, Icons.folder),
+                        f.name, "{f.apps}", appFolderOpen, navigateTo, navPoint, arg: f.rank, isSelected: view == apps and nav == f.index, rank: f.index)
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,47 @@
+// The porthole: on a workspace change, menu folded, the pill swells like a bubble, shows the workspace it
+// arrives on (wallpaper, number, windows: three planes that slide at their own pace), then folds back.
+// The pill itself is transformed: this part only says how much is added to its width and height, before the
+// pill is computed (menu.plm); what it shows is in PortholeFrame.plm.
+
+part Porthole {
+    let PORTHOLE_WIDTH = 332             // size of the pill, porthole open
+    let PORTHOLE_HEIGHT = 158
+    let PORTHOLE_HOLD = 1.2              // s: open since the last change
+    let PORTHOLE_LAG = 0.07              // s: the height leaves after the width
+    let PORTHOLE_OUT = 0.02              // share of the height from which it is already on its way: no lag again
+    let PORTHOLE_MARGIN = 6              // from the edge of the pill to the frame
+    let PORTHOLE_CLEAR = 0.1             // share of the height under which a toast may hang from the pill
+    let PORTHOLE_KICK = 1.8              // another change while it is open: speed given to the width
+    let PORTHOLE_CALM = 0.55             // share of the squash lost once unrolled
+    //  An event restarts the clock; the state is read from the clock, so that a scene read again never leaves
+    //  the porthole open.
+    prop portholeRun = 2                 // seconds since the change (stopped beyond PORTHOLE_HOLD)
+    spin portholeRun by if(portholeRun < PORTHOLE_HOLD, 1, 0)
+    let isPortholeBarred = bar or open or isToastOut or isThemeCover or isThemeDrop or isThemeDropNear or isThemeDropArmed
+    on portholeShow while not isPortholeBarred { portholeRun: 0 ~0ms }
+    on portholeShow while not isPortholeBarred and portholeDrop > 0.5 { impulse portholeStretch PORTHOLE_KICK }
+    on change isPortholeBarred while isPortholeBarred { portholeRun: PORTHOLE_HOLD ~0ms }
+    on collapse { portholeRun: PORTHOLE_HOLD ~0ms }      // the screen is about to lock (Controller/Session)
+    let isPortholeOpen = portholeRun < PORTHOLE_HOLD and not isPortholeBarred
+    //  The menu opened from the porthole keeps the height until its panel starts: no way up then down.
+    let isPortholeHeld = open and not isPanelDropping and portholeDrop > 0.5
+    let isPortholeDown = isPortholeOpen and (portholeRun > PORTHOLE_LAG or portholeDrop > PORTHOLE_OUT)
+
+    // ── shape ──
+    prop portholeStretch = 0 ~gum        // width  // pleamar-lint: allow bounce-return -- bubble gum close
+    follow portholeStretch = if(isPortholeOpen, 1, 0)
+    prop portholeDrop = 0 ~jelly         // height  // pleamar-lint: allow bounce-return -- bubble gum close
+    follow portholeDrop = if(isPortholeDown or isPortholeHeld, 1, 0)
+    let portholeExtra = (PORTHOLE_WIDTH - PILL_WIDTH) * portholeStretch      // px added to the width of the pill
+    let portholeDepth = (PORTHOLE_HEIGHT - BAR_HEIGHT) * max(portholeDrop, 0)      // …and to its height
+    let portholeSpeed = vel(portholeStretch) * (1 - PORTHOLE_CALM * clamp(portholeDrop, 0, 1))      // for its Squash
+    let foldedWidth = PILL_WIDTH + portholeExtra     // the pill, menu folded
+    //  The bottom bulges with the speed of the height.
+    let BELLY_GAIN = 0.09                // share of that speed
+    let BELLY_OUT = 0.25                 // share of the height from which it bulges fully
+    let BELLY_DEPTH = 34                 // height of the bulge
+    let BELLY_FRAME = 3                  // the frame bulges less
+    let belly = clamp(abs(vel(portholeDrop)) * BELLY_GAIN, 0, 1) * clamp(portholeDrop / BELLY_OUT, 0, 1)
+    let bellyWidth = if(belly > 0, mix(CORNER_RADIUS, foldedWidth / 2, belly), 0)
+    let bellyHeight = if(belly > 0, min(BAR_HEIGHT + portholeDepth - PORTHOLE_MARGIN, CORNER_RADIUS + BELLY_DEPTH * belly), 0)
+}

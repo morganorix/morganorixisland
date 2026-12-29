@@ -1,0 +1,40 @@
+part PageNightLight {
+    // Night light page: switch, day arc and temperature.
+    page nightLight "Night light" {
+        let NIGHT_HEIGHT = ARC_HEIGHT + GAP + CTL_HEIGHT + GAP + ROW_HEIGHT         // day arc, its hours and the night light temperature
+        let TIME_WIDTH = 80                                         // field of an hour (HH:MM), centered under one end of the arc
+        let TIME_LEFT = PAGE_WIDTH / 2 - ARC_RADIUS - TIME_WIDTH / 2            // under the left end (end, the morning: 00:00 side)…
+        let TIME_RIGHT = PAGE_WIDTH / 2 + ARC_RADIUS - TIME_WIDTH / 2            // …and under the right end (start, the evening: 24:00 side)
+        let nightShown = isNightAuto or nightAlive > 0.5
+        column pg_night_light { at: PAGE_X, PAGE_Y
+            Page("NIGHT LIGHT", navigateBack) {
+                //  Night light on: the arc and temperature bloom below as a bubble; off, they
+                //  disappear (Motion.Vanish, like the Language row). The gap follows their real place.
+                column { gap: if(nightShown, GAP * clamp(night_row.height / NIGHT_HEIGHT, 0, 1), 0)
+                    SwitchRow(Icons.night, "Night light", nightSpan, isNightAuto, nightSwitch)
+                    column night_row { show: nightShown
+                        Vanish(isNightAuto, PAGE_WIDTH, NIGHT_HEIGHT, card, corner: RADIUS_CARD,
+                              uid: if(isNightAuto, 1, 0), isFresh: isNightAuto) {
+                            whole {
+                                column { gap: GAP
+                                    SunArc(sunProgress, nightFrom, nightTo, isNightOn, nightFromSet, nightToSet)
+                                    group { size: PAGE_WIDTH, CTL_HEIGHT
+                                        Field(TIME_WIDTH) { move: TIME_LEFT, 0 }
+                                        Field(TIME_WIDTH) { move: TIME_RIGHT, 0 }
+                                        input nightFromIn { at: TIME_RIGHT + FIELD_PAD, CTL_HEIGHT / 2 - FIELD_TEXT_HEIGHT / 2
+                                                              width: TIME_WIDTH - 2 * FIELD_PAD; size: FONT_SIZE_INPUT; color: ink; family: Theme.font
+                                                              placeholder: "HH:MM"; selection: ring; label: "Night light start" }
+                                        input nightToIn { at: TIME_LEFT + FIELD_PAD, CTL_HEIGHT / 2 - FIELD_TEXT_HEIGHT / 2
+                                                            width: TIME_WIDTH - 2 * FIELD_PAD; size: FONT_SIZE_INPUT; color: ink; family: Theme.font
+                                                            placeholder: "HH:MM"; selection: ring; label: "Night light end" }
+                                    }
+                                    TempTrack(nightTemperature, temperatureSet, sliderGrab)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

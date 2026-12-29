@@ -1,0 +1,221 @@
+// Generic skeleton: the panel geometry and the surfaces every page is made of
+// (page, card, section, boxes). Knows no particular screen; specifics go in Widget/.
+
+import "../Theme/Tokens.plm"
+import "../Theme/Icons.plm"
+import "../Theme/Type.plm"
+import "../Theme/Motion.plm"
+
+library Surfaces {
+    //  Geometry: the measures of the surface and the panel; the rest is derived from them.
+    let SURF_WIDTH  = 1800          // surface: holds the widest panel (EDIT_WIDTH, THEME_WIDTH) × 1.3 (panel bounce) and the shadow (SHADOW_BLUR on each side)
+    let PANEL_WIDTH = 600           // open panel
+    let THEME_WIDTH = 972           // panel of the Theme page: thumbnail grid (ThemeUi.GRID_WIDTH, 940) + 2 × PAD
+    let EDIT_WIDTH  = 1312          // panel of the image editor: preview (CaptureEdit.PREVIEW_W, 1280) + 2 × PAD
+    let BAR_HEIGHT   = 38            // pill (eww bar: 205 × 38)
+    let BAR_TOP      = 4             // top margin of the menu surface, above the pill (`margin:` in menu.plm)
+    let PAD     = 16            // inner margin of the panel
+    let MID     = SURF_WIDTH / 2    // center of the surface
+    let PANEL_MAX = PANEL_WIDTH * 1.3   // overshoot allowed by the bounce (~gum)
+    let PAGE_X = MID - PANEL_WIDTH / 2 + PAD
+    let BAR_WIDE_HEIGHT = 48         // stretched bar (hover): the time and its date, with top and bottom padding
+    let GAP     = 15            // generic spacing between sibling elements (rows, columns): between them, neither before the first nor after the last
+    let PAGE_Y = BAR_WIDE_HEIGHT + 10
+    let PAGE_WIDTH = PANEL_WIDTH - 2 * PAD
+    let SURF_HEIGHT = 1070           // height of the surface (menu.plm)… // pleamar-lint: allow unused-name -- read by the project rule panel-fit
+    let SHADOW_Y = 0                // shadow of the pill and the panel (Bar.plm)
+    let SHADOW_BLUR = 6
+    let PANEL_ROOM = 20             // margin kept under the panel: `Squash` flattening on bounce, not computable (rule panel-fit of pleamar-lint) // pleamar-lint: allow unused-name -- read by the project rule panel-fit
+    let PAGE_MAX_HEIGHT = 840            // what a page can take: panel + bounce of the `jelly` spring (14 % of its travel from BAR_HEIGHT: exp(−ζπ/√(1−ζ²)), ζ = 15 / (2√200), computed by the lint) + shadow + PANEL_ROOM ≤ SURF_HEIGHT (lint)
+    //  Heights of the parts.
+    let ROW_HEIGHT  = 38             // menu row
+    let ROW2_HEIGHT = 42             // two-line row (title + subtitle)
+    let APP_IMAGE = 22            // image icon of an application (applications, search)
+    let CTL_HEIGHT  = 28             // button
+    let BUTTON_WIDTH = 150           // button with a label, also drawn grey while awaited (Waiting)
+    let CARD_HEIGHT = 54             // card (Plate)
+    let HEAD_HEIGHT = 42             // header of an Entry (title + subtitle)
+    let LINE_HEIGHT = 18             // a line of running text (Pairs, Note)
+    let HINT_HEIGHT = 22             // status text (Hint)
+    let PAGE_HEAD_HEIGHT = 40        // page header (← TITLE)
+    let SECTION_HEIGHT = 30          // section title and its rule
+    let TOGGLE_WIDTH = 34           // small switch (in a list row), also drawn grey while awaited (Waiting)…
+    let TOGGLE_HEIGHT = 18
+    let COUNT_HEIGHT = 18            // CountBadge: also its smallest width (round with one digit)
+    let COUNT_PAD = SPACE_SMALL     // …inset of its number, each side
+    //  Inner placement of the parts: changing a value changes it in every part.
+    let ICON_X  = 18            // center of the icon of a row (and of the › from the right)
+    let TEXT_X  = 40            // start of the text of a row, after the icon
+    let VALUE_X = 36            // end of the value of a row, from the right
+    let LEVEL_HEIGHT = 6             // track of a level slider (sound, brightness, temperature)
+    let LEVEL_VALUE_WIDTH = 48      // percentage column, right of a slider
+    let BACK_X  = 10            // center of the ← of the header
+    let BACK_WIDTH  = 26            // zone of the ←
+    let TITLE_X = 30            // page title, after the ←
+    let CARD_IN = 14            // text inset in a card
+    let CARD_EDGE = SPACE_MEDIUM        // inset of the controls from the edge of a card
+    let HEAD_TITLE_Y = 14       // title of a two-line card…
+    let HEAD_SUB_Y = 30         // …and its subtitle
+    let TITLE_MIN = 60          // minimum width left to the title of a card
+    let INSET = SPACE_EXTRA_LARGE           // text inset in a box (Pairs, Note)
+    let SECTION_MID = 13        // middle of the section title
+    let SECTION_RULE = 28       // section rule
+    let PAIRS_SPLIT = 130       // values column of Pairs
+    let DASH_LEN = 4            // DashedFrame (the engine has no dotted line: each side in strokes): length of a stroke…
+    let DASH_GAP = 3            // …and the gap between two strokes
+    let DASH_MAX = 16           // strokes unfolded per side (beyond the side length: hidden)
+    let DASH_WIDTH = 1              // stroke thickness
+    let DASH_CORNERS = 4        // rounded corners: a quarter circle each…
+    let DASH_TURN = 90deg       // …of a quarter turn…
+    let DASH_TILT = 45deg       // …turned toward its corner (0: top left, then clockwise)
+
+    //  Page: header ← TITLE (slot `actions` on the right), then the content in a column.
+    //  `hasHead: false` for the root, which has no back. Higher than the surface, the
+    //  content scrolls under the header (wheel, drag). `isPinned` true: the content no longer scrolls (an element is dragged in it,
+    //  the drag must not carry the page away); it stays where it was at the last free scroll.
+    component Page(title: text, back: event, hasHead: bool = true, w: number = PAGE_WIDTH, gap: number = GAP, isPinned: bool = false) {
+        let headHeight = if(hasHead, PAGE_HEAD_HEIGHT + gap, 0)
+        let bodyHeight = min(body.height, PAGE_MAX_HEIGHT - headHeight)
+        size: w, headHeight + bodyHeight
+        group {
+            show: hasHead
+            Glyph(Icons.back, x: BACK_X, y: PAGE_HEAD_HEIGHT / 2, ax: ALPHA_MID, ay: ALPHA_MID, fade: ALPHA_SOFT + back_hit.hover * ALPHA_GHOST)
+            Heading(title, x: TITLE_X, y: PAGE_HEAD_HEIGHT / 2, ay: ALPHA_MID)
+            row { at: w, PAGE_HEAD_HEIGHT / 2; anchor: right middle; gap: SPACE_LARGE; align: center; children actions }
+        }
+        zone box back_hit { from: 0, (PAGE_HEAD_HEIGHT - CTL_HEIGHT) / 2; size: BACK_WIDTH, CTL_HEIGHT; corner: RADIUS_CTL; cursor: pointer; label: "Back"; active: hasHead }
+        on press back_hit { emit back }
+        prop freeAt = 0
+        on change inner.scroll while not isPinned { freeAt: inner.scroll ~0ms }
+        on change inner.scroll while isPinned { inner.scroll: freeAt ~0ms }
+        column inner { at: 0, headHeight; view: w, bodyHeight
+            column body { gap: gap; children }
+        }
+    }
+
+    //  Plate (card): rounded background, free content (card coordinates). `lit` 0..1: hover.
+    component Plate(w: number = PAGE_WIDTH, h: number = CARD_HEIGHT, lit: number = 0) {
+        size: w, h
+        box { from: 0, 0; size: w, h; corner: RADIUS_CARD; color: mix(card, card2, lit) }
+        children
+    }
+
+    //  Pill of a cumulated number, its right edge at `x`, centered on `y`; hidden up to 1.
+    component CountBadge(count: number, x: number, y: number) {
+        let pillWidth = max(digits.width + 2 * COUNT_PAD, COUNT_HEIGHT)
+        group {
+            show: count > 1
+            box { from: x - pillWidth, y - COUNT_HEIGHT / 2; size: pillWidth, COUNT_HEIGHT; corner: COUNT_HEIGHT / 2; color: ring }
+            row digits { at: x - pillWidth / 2, y; anchor: center middle
+                Tag("{count}", tone: green)
+            }
+        }
+    }
+
+    //  Section title, rule below; what is put inside goes on the right, the `after` slot
+    //  just after the title. No space of its own: the gap above is the `GAP` of its column.
+    component Section(title: text, w: number = PAGE_WIDTH) {
+        size: w, SECTION_HEIGHT
+        row { at: 0, SECTION_MID; anchor: left middle; gap: SPACE_MEDIUM; align: center
+            Lead(title)
+            children after
+        }
+        box { from: 0, SECTION_RULE; size: w, 1; color: line }
+        row { at: w, SECTION_MID; anchor: right middle; gap: SPACE_SMALL; align: center; children }
+    }
+
+    //  Discreet status text ("Aucune notification").
+    //  raw `text` (lint exception): a received `pick(…)` cannot be passed on to a role (engine).
+    component Hint(value: text, w: number = PAGE_WIDTH) {
+        size: w, HINT_HEIGHT
+        text value { at: 0, HINT_HEIGHT / 2; anchor: left center; size: fontSizeMedium; color: dim; family: Theme.font }   // pleamar-lint: allow text-roles -- text outside the roles
+    }
+
+    //  Explanation box (under a diagram): its height follows its text (`lines: 0` = all its lines).
+    component Note(value: text, w: number = PAGE_WIDTH) {
+        measure m
+        let noteHeight = m.height + 2 * SPACE_MEDIUM
+        size: w, noteHeight
+        box { from: 0, 0; size: w, noteHeight; corner: RADIUS_CARD; color: card2; opacity: ALPHA_SOFT }
+        //  raw `text` (lint exception): Chain passes a `pick(…)`, which is not passed on (engine).
+        text value { at: INSET, SPACE_MEDIUM; anchor: left top; size: fontSizeMedium; color: ink; width: w - 2 * INSET; lines: 0; line_height: LINE_HEIGHT_PROSE; family: Theme.font; measure: m }   // pleamar-lint: allow text-roles -- text outside the roles
+    }
+
+    //  Label / value block, one pair per line. `keys` and `vals`: lines joined by
+    //  "\n", `rows` their count (a model cannot hold a list).
+    component Pairs(keys: text, vals: text, rows: number, w: number = PAGE_WIDTH - SPACE_XXL, split: number = PAIRS_SPLIT) {
+        let pairsHeight = rows * LINE_HEIGHT + 2 * SPACE_SMALL
+        size: w, pairsHeight
+        box { from: 0, 0; size: w, pairsHeight; corner: RADIUS_CTL; color: background; opacity: ALPHA_DIM }
+        Prose(keys, tone: dim, x: INSET, y: SPACE_SMALL)
+        Prose(vals, x: INSET + split, y: SPACE_SMALL, w: w - split - INSET - SPACE_MEDIUM)
+    }
+
+    //  Dashed frame `w × h`: discreet greyed background, border in strokes (straight sides in `DASH_LEN`
+    //  spaced by `DASH_GAP`, centered; corners in quarter circles if `corner` > 0). `lit` (0..1) marks
+    //  it more (aimed slot). `n`: strokes unfolded top and bottom, `nv`: on the sides (each must fit).
+    //  `dash`, `space`: length of a stroke and gap (big frame: fewer strokes); `veil` (0..1): share of the background
+    //  kept (0: no background); `mark`: color of the strokes when `lit` is 1.
+    component DashedFrame(w: number, h: number, lit: number = 0, corner: number = RADIUS_CARD, n: number = DASH_MAX, nv: number = DASH_MAX,
+                          dash: number = DASH_LEN, space: number = DASH_GAP, veil: number = 1, mark: color = ink) {
+        let pitch = dash + space
+        let innerWidth = max(w - 2 * corner, 0)
+        let innerHeight = max(h - 2 * corner, 0)
+        let dashCountX = clamp(floor((innerWidth + space) / pitch), 0, n)
+        let dashCountY = clamp(floor((innerHeight + space) / pitch), 0, nv)
+        let offsetX = corner + (innerWidth - (dashCountX * pitch - space)) / 2
+        let offsetY = corner + (innerHeight - (dashCountY * pitch - space)) / 2
+        let tone = mix(dim, mark, lit)
+        let fade = ALPHA_GHOST + (ALPHA_SOFT - ALPHA_GHOST) * lit
+        size: w, h
+        box { from: 0, 0; size: w, h; corner: corner; color: card2; opacity: (ALPHA_DIM + (ALPHA_FULL - ALPHA_DIM) * lit) * veil }
+        repeat i in 0..n {
+            box { from: offsetX + i * pitch, 0; size: dash, DASH_WIDTH; color: tone; opacity: fade; show: i < dashCountX }
+            box { from: offsetX + i * pitch, h - DASH_WIDTH; size: dash, DASH_WIDTH; color: tone; opacity: fade; show: i < dashCountX }
+        }
+        repeat i in 0..nv {
+            box { from: 0, offsetY + i * pitch; size: DASH_WIDTH, dash; color: tone; opacity: fade; show: i < dashCountY }
+            box { from: w - DASH_WIDTH, offsetY + i * pitch; size: DASH_WIDTH, dash; color: tone; opacity: fade; show: i < dashCountY }
+        }
+        repeat k in 0..DASH_CORNERS {
+            arc { at: if(k == 1 or k == 2, w - corner, corner), if(k >= 2, h - corner, corner); radius: corner - DASH_WIDTH / 2
+                  span: DASH_TURN; rotate: k * DASH_TURN - DASH_TILT; width: DASH_WIDTH; color: tone; opacity: fade; show: corner > 0 }
+        }
+    }
+
+    //  Icon at the start of a row, centered on `y`.
+    component RowIcon(icon: text, y: number, x: number = ICON_X) {
+        Glyph(icon, sz: ICON_LARGE, tone: ink, x: x, y: y, ax: ALPHA_MID, ay: ALPHA_MID, fade: ALPHA_REST)
+    }
+    //  Title and subtitle of a two-line row or card, both from `x` and cut at `w` (0: never cut).
+    //  Without a subtitle (`hasSub` false), the caller centers the title (`titleY`).
+    component TwoLines(title: text, sub: text, x: number = TEXT_X, w: number = 0, tone: color = ink, subTone: color = dim,
+                       titleY: number = HEAD_TITLE_Y, subY: number = HEAD_SUB_Y, hasSub: bool = true) {
+        Title(title, tone: tone, x: x, y: titleY, ay: ALPHA_MID, w: w)
+        Meta(sub, tone: subTone, x: x, y: subY, ay: ALPHA_MID, w: w) { show: hasSub }
+    }
+
+    //  Background of a floating block placed on an image (toolbar, actions and restyle bubble of
+    //  the editor): the press does not go through it.
+    component FloatPlate(w: number, h: number) {
+        size: w, h
+        box { from: 0, 0; size: w, h; corner: RADIUS_CARD; color: background; opacity: ALPHA_REST }
+        zone box hit { from: 0, 0; size: w, h; corner: RADIUS_CARD }
+    }
+
+    //  Toolbar (width `w`): the content on the left, `after` right aligned (Theme grid, image editor).
+    component Toolbar(w: number) {
+        size: w, CTL_HEIGHT
+        row { at: 0, 0; gap: GAP; children }
+        row { at: w, CTL_HEIGHT / 2; anchor: right middle; gap: SPACE_SMALL; align: center; children after }
+    }
+
+    //  Three fixed rings around (cx, cy), `tone`, of thickness `rim`: the first of radius `r0`, the next ones
+    //  each `step` further, with opacities `a`, `b`, `c` (paler and paler); `fade` (0..1) dims them all.
+    component Rings(cx: number, cy: number, tone: color, r0: number, step: number, a: number, b: number, c: number,
+                    rim: number = 1, fade: number = 1) {
+        repeat k in 0..3 {
+            ellipse { at: cx, cy; radius: r0 + k * step; stroke: rim; color: tone; opacity: pick(k, a, b, c) * fade }
+        }
+    }
+}

@@ -1,0 +1,131 @@
+#!/bin/sh
+# Keyboard input: layout, variant, XKB options, key repeat (src/Controller/Keyboard.luau).
+# Usage: keyboard-input list | get | apply key=value…
+#   list  : layouts, variants and options of evdev.lst, one per line, tab-separated fields:
+#           layout<TAB>code<TAB>name · variant<TAB>layout<TAB>code<TAB>name · option<TAB>code<TAB>name
+#   get   : current Hyprland values (layout=…, variant=…, options=…, repeat_delay=…, repeat_rate=…)
+#   apply : layout=… variant=… options=a,b repeat_delay=200..1000 repeat_rate=10..60, all optional;
+#           the caller passes every chosen setting, the menu file is replaced by exactly those.
+# All is checked against evdev.lst and the bounds first; then applied at once (`hyprctl eval`), and written
+# to ~/.config/hypr/menu-keyboard.lua (read at the end of hyprland.lua) only if Hyprland accepted it.
+# Options the menu sets (caps:*, ctrl:nocaps, compose:*) are checked in evdev.lst; the others, coming from
+# the system, are kept as is (only their group:name form is checked).
+# Exit codes: 1 applied but not saved, 2 usage or value refused, 3 hyprctl or evdev.lst missing,
+# 4 refused by Hyprland, 5 Hyprland unreachable.
+# KEYBOARD_INPUT_CONFIG: written file; KEYBOARD_INPUT_RULES: evdev.lst read (tests).
+set -u
+CONFIG="${KEYBOARD_INPUT_CONFIG:-$HOME/.config/hypr/menu-keyboard.lua}"
+RULES="${KEYBOARD_INPUT_RULES:-/usr/share/X11/xkb/rules/evdev.lst}"
+DELAY_MIN=200; DELAY_MAX=1000; RATE_MIN=10; RATE_MAX=60
+
+DIE_PREFIX="keyboard-input : "
+. "${0%/*}/lib/common.sh"
+need_rules() { [ -r "$RULES" ] || die 3 "liste XKB absente : $RULES"; }
+need_hyprctl() { command -v hyprctl >/dev/null || die 3 "hyprctl absent"; }
+
+# Lines of an evdev.lst section ("! layout"…), without the header.
+section() { awk -v s="! $1" '/^!/ { on = ($0 == s); next } on && NF' "$RULES"; }
+
+cmd_list() {
+    need_rules
+    section layout | awk '{ c = $1; sub(/^[ \t]*[^ \t]+[ \t]+/, ""); print "layout\t" c "\t" $0 }'
+    # "nodeadkeys      fr: French (no dead keys)"
+    section variant | awk '{ c = $1; l = $2; sub(/:$/, "", l); sub(/^[ \t]*[^ \t]+[ \t]+[^ \t]+[ \t]+/, ""); print "variant\t" l "\t" c "\t" $0 }'
+    # group headers ("caps  Caps Lock behavior") have no ":"
+    section option | awk '$1 ~ /:/ { c = $1; sub(/^[ \t]*[^ \t]+[ \t]+/, ""); print "option\t" c "\t" $0 }'
+}
+
+# Value of a Hyprland option; [[EMPTY]] → empty.
+option_of() {
+    hyprctl getoption "input:$1" | awk '/^(str|int):/ { sub(/^[a-z]+: /, ""); if ($0 == "[[EMPTY]]") $0 = ""; print; exit }'
+}
+
+cmd_get() {
+    need_hyprctl
+    hyprctl getoption input:kb_layout >/dev/null 2>&1 || die 5 "Hyprland injoignable"
+    echo "layout=$(option_of kb_layout)"
+    echo "variant=$(option_of kb_variant)"
+    echo "options=$(option_of kb_options)"
+    echo "repeat_delay=$(option_of repeat_delay)"
+    echo "repeat_rate=$(option_of repeat_rate)"
+}
+
+has_layout() { section layout | awk -v c="$1" '$1 == c { f = 1 } END { exit !f }'; }
+has_variant() { section variant | awk -v c="$2" -v l="$1:" '$1 == c && $2 == l { f = 1 } END { exit !f }'; }
+has_option() { section option | awk -v c="$1" '$1 == c && c ~ /:/ { f = 1 } END { exit !f }'; }
+in_range() { case "$1" in ''|*[!0-9]*) return 1 ;; esac; [ "$1" -ge "$2" ] && [ "$1" -le "$3" ]; }
+
+cmd_apply() {
+    [ $# -ge 1 ] || die 2 "usage : apply clé=valeur…"
+    need_rules
+    need_hyprctl
+    layout=""; variant=""; options=""; delay=""; rate=""; seen=" "
+    for a in "$@"; do
+        key="${a%%=*}"; value="${a#*=}"
+        [ "$key" != "$a" ] || die 2 "argument sans valeur : $a"
+        case "$seen" in *" $key "*) die 2 "réglage donné deux fois : $key" ;; esac
+        seen="$seen$key "
+        case "$key" in
+            layout)
+                case "$value" in ''|*[!a-z0-9_-]*) die 2 "disposition refusée : $value" ;; esac
+                has_layout "$value" || die 2 "disposition inconnue : $value"
+                layout="$value" ;;
+            variant)
+                case "$value" in *[!A-Za-z0-9_-]*) die 2 "variante refusée : $value" ;; esac
+                variant="$value" ;;
+            options)
+                case "$value" in *[!A-Za-z0-9_:,-]*|,*|*,|*,,*) die 2 "options refusées : $value" ;; esac
+                old_ifs=$IFS; IFS=,
+                for o in $value; do
+                    case "$o" in
+                        caps:*|ctrl:nocaps|compose:*) has_option "$o" || { IFS=$old_ifs; die 2 "option inconnue : $o"; } ;;
+                        ?*:?*) ;;
+                        *) IFS=$old_ifs; die 2 "option refusée (groupe:nom attendu) : $o" ;;
+                    esac
+                done
+                IFS=$old_ifs
+                options="$value" ;;
+            repeat_delay) in_range "$value" $DELAY_MIN $DELAY_MAX || die 2 "délai hors bornes ($DELAY_MIN–$DELAY_MAX) : $value"; delay="$value" ;;
+            repeat_rate) in_range "$value" $RATE_MIN $RATE_MAX || die 2 "vitesse hors bornes ($RATE_MIN–$RATE_MAX) : $value"; rate="$value" ;;
+            *) die 2 "réglage inconnu : $key" ;;
+        esac
+    done
+    # A variant belongs to a layout: the given one, else Hyprland's (the first of "fr,us").
+    case "$seen" in *" variant "*)
+        if [ -n "$variant" ]; then
+            of="$layout"; [ -n "$of" ] || of=$(option_of kb_layout)
+            of="${of%%,*}"
+            [ -n "$of" ] || die 2 "variante sans disposition : $variant"
+            has_variant "$of" "$variant" || die 2 "variante inconnue pour « $of » : $variant"
+        fi ;;
+    esac
+
+    # Lua table, fixed order; values were reduced to [A-Za-z0-9_:,-] above.
+    table=""
+    add() { table="$table${table:+, }$1"; }
+    case "$seen" in *" layout "*) add "kb_layout = \"$layout\"" ;; esac
+    case "$seen" in *" variant "*) add "kb_variant = \"$variant\"" ;; esac
+    case "$seen" in *" options "*) add "kb_options = \"$options\"" ;; esac
+    case "$seen" in *" repeat_delay "*) add "repeat_delay = $delay" ;; esac
+    case "$seen" in *" repeat_rate "*) add "repeat_rate = $rate" ;; esac
+    line="hl.config({ input = { $table } })"
+
+    DIR="${XDG_STATE_HOME:-$HOME/.local/state}/pleamar-menu"
+    mkdir -p "$DIR" || exit 1
+    exec 9>"$DIR/keyboard-input.lock"
+    flock 9 || exit 1
+
+    answer=$(hyprctl eval "$line" 2>&1) && [ "$answer" = ok ] || die 4 "refusé par Hyprland : $answer"
+    mkdir -p "$(dirname "$CONFIG")" || exit 1
+    tmp="$CONFIG.tmp.$$"
+    { echo "-- Written by bin/keyboard-input (pleamar menu): do not edit, rewritten at each setting."
+      echo "$line"; } > "$tmp" 2>/dev/null && mv -f "$tmp" "$CONFIG" ||
+        { rm -f "$tmp"; die 1 "actif jusqu'au prochain redémarrage, mais non enregistré : écriture impossible : $CONFIG"; }
+}
+
+case "${1:-}" in
+    list) cmd_list ;;
+    get) cmd_get ;;
+    apply) shift; cmd_apply "$@" ;;
+    *) die 2 "list | get | apply layout=… variant=… options=… repeat_delay=… repeat_rate=…" ;;
+esac

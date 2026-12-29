@@ -1,0 +1,19 @@
+#!/bin/sh
+# Runs a command without transparent huge pages (THP), for this process and its children only.
+# Reason: pleamar >= exp.69 uses mimalloc; with THP=always its reserves are filled in 2 MB
+# blocks (about +40 MB of RAM for the menu).
+# This only saves memory: without Python, or if prctl fails, the command runs unchanged.
+# Every step is an `exec`: same process id, same arguments, same exit code.
+python=/usr/bin/python3
+[ -x "$python" ] || python=$(command -v python3) || exec "$@"
+exec "$python" -I -c '
+import os, sys
+try:
+    import ctypes
+    PR_SET_THP_DISABLE = 41
+    if ctypes.CDLL(None, use_errno=True).prctl(PR_SET_THP_DISABLE, 1, 0, 0, 0) != 0:
+        print("nothp: prctl failed, running unchanged", file=sys.stderr)
+except Exception as error:
+    print("nothp: %s, running unchanged" % error, file=sys.stderr)
+os.execvp(sys.argv[1], sys.argv[1:])
+' "$@"

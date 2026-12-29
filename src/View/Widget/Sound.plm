@@ -1,0 +1,282 @@
+// Sound page: the level rows (output, microphone, each application).
+
+import "../Theme/Tokens.plm"
+import "../Theme/Icons.plm"
+import "../Theme/Type.plm"
+import "../Theme/Motion.plm"
+import "../Component/Surfaces.plm"
+import "../Component/Controls.plm"
+import "../Component/Graph.plm"
+import "../Component/Waiting.plm"
+
+library SoundUi {
+    let LEVEL_STIR = 0.05               // speed of the level (per second) beyond which the icon emits
+    let LEVEL_REACH = 16                // waves of the icon
+    let VOICE_RING_IN = 11              // voice drop: radius of the first ring (the icon fits inside)…
+    let VOICE_RING_STEP = 3             // …then one every step of this value
+    let VOICE_RIM = 1
+    let VOICE_RING_ALPHA = 55%              // paler and paler
+    let VOICE_RING_SECOND = 28%
+    let VOICE_RING_THIRD = 12%
+    let VOICE_HALO_ALPHA = 18%              // glow of the disc at full voice
+    let VOICE_SPEAK = 0.1               // level beyond which the waves leave
+    let MAP_SOURCE = 0                     // side of a chip of the sound drawing (SoundEnd `side`): source, output, microphone
+    let MAP_OUT = 1
+    let MAP_MIC = 2
+    let MAP_CHIP_WIDTH = 176            // sound drawing: size of a chip (icon and name inside)…
+    let MAP_CHIP_HEIGHT = 36
+    let MAP_STEP = 46                   // …step from one chip to the next, in a column (microphones: GAP between them)
+    let MAP_MIC_DROP = 34               // …from the columns to the microphones: room of their links
+    let MAP_NOTE_DROP = 14              // …from the last chip to the line of text, height of that line
+    let MAP_NOTE_HEIGHT = 16
+    let MAP_COMPUTER_X = PAGE_WIDTH / 2
+    let MAP_NAME_X = 34                 // …start of the name in a chip
+    let MAP_VALUE_WIDTH = 34            // …room of the volume on its right
+    let MAP_OFF_ALPHA = 0.4             // …background of a chip that is off
+    let MAP_BUMP = 0.25                 // …share of the hover bubble (a chip is wide)
+    let MAP_PERCENT = 100
+    let HOT_APP = 1                     // hover codes (SoundEnd `code`): application 1 + rank, card 11 + rank, microphone 21 + rank
+    let HOT_DEV = 11
+    let HOT_MIC = 21
+    let GLYPH_APP = 0                   // icons of a chip (SoundEnd `glyph`)
+    let GLYPH_PHONE = 1
+    let GLYPH_HEADPHONES = 2
+    let GLYPH_SPEAKER = 3
+    let GLYPH_MIC = 4
+
+    //  Level track of a row: from the text to the percentage column, a liquid that you
+    //  press or drag (Slider); `isMuted` empties it; `isMicrophone`: label of the microphone. `grab(arg)`: see Slider.
+    component LevelTrack(level: number, isMuted: bool, set: event, grab: event, w: number = PAGE_WIDTH,
+                         arg: number = 0, isEnabled: bool = true, isMicrophone: bool = false) {
+        let trackWidth = w - TEXT_X - LEVEL_VALUE_WIDTH
+        let centerY = ROW_HEIGHT / 2
+        size: w, ROW_HEIGHT
+        row { at: TEXT_X, centerY; anchor: left middle
+            Slider(level, set, grab, pick(if(isMicrophone, 1, 0), "Volume", "Microphone"), trackWidth, isEnabled: isEnabled, arg: arg) {
+                group {
+                    move: 0, (CTL_HEIGHT - LEVEL_HEIGHT) / 2
+                    Liquid(level, trackWidth, LEVEL_HEIGHT, green, line, ink, isDrained: isMuted)
+                }
+            }
+        }
+        Meta("{round(clamp(level, 0, 1) * 100)} %", x: w - CARD_EDGE, y: centerY, ax: ALPHA_END, ay: ALPHA_MID, fade: if(isMuted or not isEnabled, ALPHA_OFF, ALPHA_FULL))
+    }
+
+    //  Level row: output (speaker, it emits waves while the level moves) or,
+    //  `microphone`, microphone (it pulses while an application listens: `isBusy`); click on the icon = mute(arg),
+    //  then the track. `isEnabled` false: greyed and inert. `grab(arg)`: see Slider.
+    component LevelRow(level: number, isMuted: bool, set: event, mute: event, grab: event, w: number = PAGE_WIDTH,
+                       arg: number = 0, isEnabled: bool = true, isMicrophone: bool = false, isBusy: bool = false) {
+        let centerY = ROW_HEIGHT / 2
+        prop levelSmooth = 0 ~settle
+        follow levelSmooth = level
+        size: w, ROW_HEIGHT
+        Sonar(if(isMicrophone, isBusy, abs(vel(levelSmooth)) > LEVEL_STIR) and not isMuted, ICON_X, centerY, if(isMicrophone, amber, green), r0: SONAR_RADIUS_START, reach: LEVEL_REACH)
+        Glyph(pick(if(isMicrophone, 2, 0) + if(isMuted, 1, 0), Icons.volume, Icons.volumeOff, Icons.microphone, Icons.microphoneOff), sz: ICON_LARGE, tone: ink, x: ICON_X, y: centerY, ax: ALPHA_MID, ay: ALPHA_MID,
+              fade: if(isMuted or not isEnabled, ALPHA_OFF, ALPHA_REST + speaker_hit.hover * ALPHA_STEP))
+        zone box speaker_hit { from: ICON_X - CTL_HEIGHT / 2, centerY - CTL_HEIGHT / 2; size: CTL_HEIGHT, CTL_HEIGHT; corner: RADIUS_CTL; cursor: if(isEnabled, pointer, default); label: pick(if(isMicrophone, 1, 0), "Mute", "Mute microphone")
+                     active: isEnabled }
+        on press speaker_hit { emit mute(arg) }
+        LevelTrack(level, isMuted, set, grab, w, arg: arg, isEnabled: isEnabled, isMicrophone: isMicrophone)
+    }
+
+    //  Device or application, on one row: icon (`kind`: 0 speaker, 1 headphones, 2 app), name, then on the right 🔊 (if `isOutput`) and
+    //  🎤 (if `isInput`) that a click mutes (`mute(arg)`, `microphone_mute(arg)`; struck when muted), and the cog
+    //  of the options (`options(arg)`). Fixed places: the icons line up from one row to the next.
+    //  `isMicrophoneOn` / `isOutOn` false: 🎤 / 🔊 greyed and inert (application that does not listen, device without channel).
+    //  `isDefOk`: small "par défaut" switch (and its label) on the left of 🔊 (`isDefOn` on, `set_def(arg)` on click);
+    //  `isDefLock`: greyed (only possible output), still clickable (the logic explains why nothing changes).
+    component DevRow(kind: number, name: text, isOutput: bool, isOutMuted: bool, isInput: bool, isInMuted: bool,
+                     mute: event, microphone_mute: event, options: event, set_def: event, arg: number = 0, isMicrophoneOn: bool = true, isOutOn: bool = true, w: number = PAGE_WIDTH,
+                     isDefOk: bool = false, isDefOn: bool = false, isDefLock: bool = false) {
+        let centerY = ROW_HEIGHT / 2
+        let cogX = w - CARD_EDGE - CTL_HEIGHT
+        let microphoneX = cogX - GAP - CTL_HEIGHT / 2
+        let spkX = microphoneX - CTL_HEIGHT
+        let defX = spkX - CTL_HEIGHT / 2 - GAP                       // right edge of the "par défaut" switch
+        size: w, ROW_HEIGHT
+        Glyph(pick(kind, Icons.speaker, Icons.headphones, Icons.apps), sz: ICON_LARGE, tone: ink, x: ICON_X, y: centerY, ax: ALPHA_MID, ay: ALPHA_MID, fade: ALPHA_REST)
+        Title(name, x: TEXT_X, y: centerY, ay: ALPHA_MID)
+        group { show: isOutput
+            Glyph(if(isOutMuted, Icons.volumeOff, Icons.volume), sz: ICON_LARGE, tone: ink, x: spkX, y: centerY, ax: ALPHA_MID, ay: ALPHA_MID,
+                  fade: if(isOutMuted or not isOutOn, ALPHA_OFF, ALPHA_REST + device_speaker_hit.hover * ALPHA_STEP))
+        }
+        zone box device_speaker_hit { from: spkX - CTL_HEIGHT / 2, centerY - CTL_HEIGHT / 2; size: CTL_HEIGHT, CTL_HEIGHT; corner: RADIUS_CTL; cursor: if(isOutOn, pointer, default)
+                        label: "Mute"; active: isOutput and isOutOn }
+        on press device_speaker_hit { emit mute(arg) }
+        group { show: isInput
+            Glyph(if(isInMuted, Icons.microphoneOff, Icons.microphone), sz: ICON_LARGE, tone: ink, x: microphoneX, y: centerY, ax: ALPHA_MID, ay: ALPHA_MID,
+                  fade: if(isInMuted or not isMicrophoneOn, ALPHA_OFF, ALPHA_REST + device_microphone_hit.hover * ALPHA_STEP))
+        }
+        zone box device_microphone_hit { from: microphoneX - CTL_HEIGHT / 2, centerY - CTL_HEIGHT / 2; size: CTL_HEIGHT, CTL_HEIGHT; corner: RADIUS_CTL; cursor: if(isMicrophoneOn, pointer, default)
+                        label: "Mute microphone"; active: isInput and isMicrophoneOn }
+        on press device_microphone_hit { emit microphone_mute(arg) }
+        group { show: isDefOk; Small("Default", tone: if(isDefOn, ink, dim), x: defX - TOGGLE_WIDTH - SPACE_SMALL, y: centerY, ax: ALPHA_END, ay: ALPHA_MID) }
+        row { at: defX, centerY; anchor: right middle; show: isDefOk; Toggle(isDefOn, set_def, arg: arg, w: TOGGLE_WIDTH, h: TOGGLE_HEIGHT, knob: KNOB_RADIUS, isFaded: isDefLock) }
+        row { at: cogX, (ROW_HEIGHT - CTL_HEIGHT) / 2; IconButton(Icons.cog, options, arg: arg) }
+    }
+
+    //  Voice drop (folded pill, during a conversation: Layout/Bar.plm), centered at (0, 0), in a
+    //  disc of radius `r`: the effect of the ● REC tile (Widget/Capture.plm) around a green microphone icon;
+    //  three fixed rings (Rings), a glow and the icon that beat with `level` (voice of the microphone or incoming sound, 0..1),
+    //  waves (Sonar) that leave while someone speaks (`level` > VOICE_SPEAK). Display only.
+    component VoiceBubble(level: number, r: number) {
+        prop levelSmooth = 0 ~quick
+        follow levelSmooth = clamp(level, 0, 1)
+        ellipse { at: 0, 0; radius: r; color: green; opacity: VOICE_HALO_ALPHA * levelSmooth }
+        Rings(0, 0, green, VOICE_RING_IN, VOICE_RING_STEP, VOICE_RING_ALPHA, VOICE_RING_SECOND, VOICE_RING_THIRD, rim: VOICE_RIM, fade: mix(1 / 2, 1, levelSmooth))
+        Sonar(levelSmooth > VOICE_SPEAK, 0, 0, green, r0: VOICE_RING_IN, reach: r - VOICE_RING_IN)
+        Glyph(Icons.microphone, sz: ICON_LARGE, tone: green, ax: ALPHA_MID, ay: ALPHA_MID, fade: mix(1 / 2, 1, levelSmooth))
+    }
+
+    //  Width of a chip of the drawing and center rank of its column or row, read through a named column
+    //  (`.width`, `.height`). `total` chips in it; microphones narrow when the page does not hold them.
+    component SoundRoom(side: number, total: number, mics: number) {
+        let micCount = max(mics, 1)
+        size: if(side == MAP_MIC, min(MAP_CHIP_WIDTH, (PAGE_WIDTH - (micCount - 1) * GAP) / micCount), MAP_CHIP_WIDTH), (max(total, 1) - 1) / 2
+    }
+
+    //  Place of a chip of the drawing, read the same way (`.width` = x, `.height` = y): `slot` ranks from the
+    //  center of its column (`side` MAP_SOURCE, MAP_OUT) or row (MAP_MIC), `wide` its width, `hubSpan` the columns.
+    component SoundSpot(side: number, slot: number, wide: number, hubSpan: number) {
+        size: pick(side, 0, PAGE_WIDTH - MAP_CHIP_WIDTH, MAP_COMPUTER_X + slot * (wide + GAP) - wide / 2), if(side == MAP_MIC, hubSpan + MAP_MIC_DROP, hubSpan / 2 + slot * MAP_STEP - MAP_CHIP_HEIGHT / 2)
+    }
+
+    //  Background of a chip of the drawing, awaited or not, its corner at (`x`, `y`).
+    component SoundPlate(wide: number, tone: color, alpha: number = 1, x: number = 0, y: number = 0, isShown: bool = true) {
+        box { from: x, y; size: wide, MAP_CHIP_HEIGHT; corner: RADIUS_CARD; color: tone; opacity: alpha; show: isShown }
+    }
+
+    //  Grey chips standing for the `total` ones of a column or row (`side`), at the places SoundEnd will draw them.
+    component SoundGhostSide(side: number, total: number, mics: number, hubSpan: number, tone: color) {
+        column room { SoundRoom(side, total, mics) }
+        repeat i in 0..WAIT_SLOTS {
+            column spot { SoundSpot(side, i - room.height, room.width, hubSpan) }
+            SoundPlate(room.width, tone, x: spot.width, y: spot.height, isShown: i < total)
+        }
+    }
+
+    //  The grey chips of the awaited drawing: sources, outputs, microphones (WAIT_SLOTS at most each).
+    component SoundGhosts(sources: number, outs: number, mics: number, hubSpan: number, tone: color) {
+        SoundGhostSide(MAP_SOURCE, sources, mics, hubSpan, tone)
+        SoundGhostSide(MAP_OUT, outs, mics, hubSpan, tone)
+        SoundGhostSide(MAP_MIC, mics, mics, hubSpan, tone)
+    }
+
+    //  Sound drawing (bottom of the Sound page): sources on the left, this PC in the middle, outputs on the right, microphones
+    //  under the PC. `rows`, `mics`: soundMapRows, soundMapMics (the counts of last time while `isWaiting`). The chips
+    //  (SoundApp, SoundDev) come as `children`. While awaited, grey chips: as many outputs as `devices` of last time,
+    //  and sources only if there were more rows than that; the light runs while `isSeen`.
+    component SoundMap(rows: number, mics: number, isWaiting: bool, isSeen: bool, devices: number) {
+        let columnsHeight = max(rows * MAP_STEP - (MAP_STEP - MAP_CHIP_HEIGHT), HUB_HEIGHT)
+        let mapHeight = columnsHeight + if(mics > 0, MAP_MIC_DROP + MAP_CHIP_HEIGHT, 0) + MAP_NOTE_DROP + MAP_NOTE_HEIGHT
+        let sources = if(rows > devices, rows, 0)
+        let outs = min(rows, devices)
+        prop hubSpan = 0 ~settle
+        follow hubSpan = columnsHeight
+        size: PAGE_WIDTH, mapHeight
+        WaitGate(PAGE_WIDTH, mapHeight, isWaiting) {
+            SoundGhosts(sources, outs, mics, hubSpan, WAIT_TONE)
+            WaitLight(PAGE_WIDTH, mapHeight, WAIT_LIGHT, isWaiting and isSeen, delay: WAIT_DELAY) {
+                leading { SoundGhosts(sources, outs, mics, hubSpan, WAIT_LIT_TONE) }
+                trailing { SoundGhosts(sources, outs, mics, hubSpan, WAIT_LIT_TONE) }
+            }
+        }
+        group { children }
+        Hub(Icons.laptop, MAP_COMPUTER_X, hubSpan / 2)
+    }
+
+    //  Line of text under the drawing: what the hovered chip is.
+    component MapHint(value: text, rows: number, mics: number, isOn: bool) {
+        let hintY = max(rows * MAP_STEP - (MAP_STEP - MAP_CHIP_HEIGHT), HUB_HEIGHT) + if(mics > 0, MAP_MIC_DROP + MAP_CHIP_HEIGHT, 0) + MAP_NOTE_DROP + MAP_NOTE_HEIGHT / 2
+        group { show: isOn
+            text value { at: MAP_COMPUTER_X, hintY; anchor: center center; size: fontSizeSmall; color: dim; family: Theme.font }  // pleamar-lint: allow text-roles -- a pick(…) does not pass from one component to another
+        }
+    }
+
+    //  An application of the drawing (`s`: row of streams): its link flows while it plays.
+    //  Click: `tap(rank)`; hover: `hover`, text if `hot` is its own.
+    component SoundApp(s: record, hot: number, rows: number, mics: number, sources: number, hover: event, tap: event) {
+        SoundEnd(MAP_SOURCE, s.src_i, sources, rows, mics, GLYPH_APP, s.name, "{round(s.level * MAP_PERCENT)} %", not s.isMuted, s.isPlaying and not s.isMuted,
+                 true, s.uid > 0 and not s.isLeaving, tap, tap, hover, HOT_APP + s.index, s.uid, arg: s.index)
+        MapHint(pick(if(s.isMuted, 0, if(s.isPlaying, 1, 2)), "{s.name}: muted", "{s.name}: active, volume {round(s.level * MAP_PERCENT)} %",
+                     "{s.name}: paused, volume {round(s.level * MAP_PERCENT)} %"), rows, mics, hot == HOT_APP + s.index)
+    }
+
+    //  A row of soundDevices in the drawing: phone (`isSource`, under the `apps` applications), output (`isOutPick`),
+    //  real microphone (`in_i` ≥ 0). Clicks: default output, phone → `mute(rank)`; other output → `isOutPick(rank)`;
+    //  default microphone → `mic_mute(rank)`; other microphone → `in_pick(rank)`. An output and a microphone have a link
+    //  only while in use; dots flow to the active output while a source is heard (`isHeard`), and from the
+    //  microphone of rank `usedMic`.
+    component SoundDev(d: record, apps: number, hot: number, rows: number, mics: number, sources: number, outs: number, isHeard: bool, usedMic: number, hover: event,
+                       mute: event, isOutPick: event, mic_mute: event, in_pick: event) {
+        SoundEnd(MAP_SOURCE, apps + d.src_i, sources, rows, mics, GLYPH_PHONE, d.name, "", not d.isOutMuted, not d.isOutMuted,
+                 true, d.isSource, mute, mute, hover, HOT_DEV + d.index, 1, arg: d.index)
+        SoundEnd(MAP_OUT, d.out_i, outs, rows, mics, if(d.isBluetooth, GLYPH_HEADPHONES, GLYPH_SPEAKER), d.name, "", d.isOutDef and not d.isOutMuted,
+                 d.isOutDef and not d.isOutMuted and isHeard, d.isOutDef, d.isOutPick, mute, isOutPick, hover, HOT_DEV + d.index, 1,
+                 arg: d.index, isUseOther: not d.isOutDef)
+        SoundEnd(MAP_MIC, d.in_i, mics, rows, mics, GLYPH_MIC, d.name, "", d.isInDef and not d.isInMuted, usedMic == d.index and not d.isInMuted,
+                 d.isInDef, d.in_i >= 0, mic_mute, in_pick, hover, HOT_MIC + d.index, 1, arg: d.index, isUseOther: not d.isInDef)
+        MapHint(pick(if(d.isOutMuted, 0, if(d.isOutDef or d.isSource, 1, 2)), "{d.name}: muted", "{d.name}: active", "{d.name}: available"), rows, mics, hot == HOT_DEV + d.index)
+        MapHint(pick(if(d.isInMuted, 0, if(d.isInDef, 1, 2)), "{d.name}: microphone muted", "{d.name}: microphone active",
+                     "{d.name}: microphone available"), rows, mics, hot == HOT_MIC + d.index)
+    }
+
+    //  A chip of the drawing and its link to the PC. `rank` of `total` in its column (`side` MAP_SOURCE, MAP_OUT) or row of
+    //  microphones (MAP_MIC), centered on the PC; more than the page holds: the microphones narrow. `glyph`: GLYPH_…;
+    //  `isLit`: on; `isLive`: the sound passes; `isLinked`: the link is drawn. Arrival, departure (`isShown`): Motion.Vanish
+    //  `shouldPop`, in place; `uid`: identity of what it shows, a new one blooms where it belongs. The others glide, without
+    //  bounce, their link with them. Hover: bubble of the background (Pop), `hover(code)` then `hover(-code)`;
+    //  click: `press(arg)` (`other(arg)` if `isUseOther`).
+    component SoundEnd(side: number, rank: number, total: number, rows: number, mics: number, glyph: number, name: text, value: text,
+                       isLit: bool, isLive: bool, isLinked: bool, isShown: bool, press: event, other: event, hover: event, code: number,
+                       uid: number, arg: number = 0, isUseOther: bool = false) {
+        column room { SoundRoom(side, total, mics) }
+        let chipSpan = room.width
+        let offRank = rank - room.height
+        let columnsHeight = max(rows * MAP_STEP - (MAP_STEP - MAP_CHIP_HEIGHT), HUB_HEIGHT)
+        let bornId = if(isShown, uid, 0)
+        //  What is followed: place in the column or row, width, height of the columns. Hidden, it keeps its place.
+        prop slot = 0 ~settle
+        follow slot = if(isShown, offRank, slot)
+        prop wide = 0 ~settle
+        follow wide = chipSpan
+        prop hubSpan = 0 ~settle
+        follow hubSpan = columnsHeight
+        on change bornId while isShown { slot: offRank ~0ms; wide: chipSpan ~0ms }
+        column spot { SoundSpot(side, slot, wide, hubSpan) }
+        let chipX = spot.width
+        let chipY = spot.height
+        let midY = chipY + MAP_CHIP_HEIGHT / 2
+        prop presence = 0 ~settle
+        follow presence = if(isShown, 1, 0)
+        prop wired = 0 ~settle
+        follow wired = if(isShown and isLinked, 1, 0)
+        prop lit = 0 ~settle
+        follow lit = if(isLit, 1, 0)
+        prop bump = 0 ~gum
+        group { opacity: wired; show: wired > ALPHA_EPS
+            CurveFlow(pick(side, chipX + wide, MAP_COMPUTER_X + HUB_WIDTH / 2, chipX + wide / 2), pick(side, midY, hubSpan / 2, chipY),
+                      pick(side, MAP_COMPUTER_X - HUB_WIDTH / 2, PAGE_WIDTH - MAP_CHIP_WIDTH, MAP_COMPUTER_X), pick(side, hubSpan / 2, midY, hubSpan / 2 + HUB_HEIGHT / 2),
+                      side == MAP_MIC, isLive and isShown and isLinked, mix(green, amber, if(side == MAP_MIC, 1, 0)))
+        }
+        group { move: chipX, chipY; show: presence > ALPHA_EPS
+            Vanish(isShown, wide, MAP_CHIP_HEIGHT, card2, corner: RADIUS_CARD, uid: bornId, isFresh: isShown, shouldPop: true, isMiddle: true) { whole {
+                Pop(bump * MAP_BUMP, wide / 2, MAP_CHIP_HEIGHT / 2) {
+                    SoundPlate(wide, card2, alpha: mix(MAP_OFF_ALPHA, 1, lit))
+                    box { from: 0, 0; size: wide, MAP_CHIP_HEIGHT; corner: RADIUS_CARD; stroke: 1; color: mix(line, ink, hit.hover * HOT_MIX) }
+                }
+                Glyph(pick(glyph, Icons.apps, Icons.phone, Icons.headphones, Icons.speaker, Icons.microphone), sz: ICON_LARGE,
+                      tone: mix(dim, green, lit), x: ICON_X, y: MAP_CHIP_HEIGHT / 2, ax: ALPHA_MID, ay: ALPHA_MID)
+                Meta(name, tone: mix(dim, ink, lit), wt: WEIGHT_SEMIBOLD, x: MAP_NAME_X, y: MAP_CHIP_HEIGHT / 2, ay: ALPHA_MID,
+                     w: wide - MAP_NAME_X - SPACE_LARGE - if(side == MAP_SOURCE and glyph == GLYPH_APP, MAP_VALUE_WIDTH, 0))
+                Small(value, x: wide - SPACE_LARGE, y: MAP_CHIP_HEIGHT / 2, ax: ALPHA_END, ay: ALPHA_MID)
+            } }
+        }
+        zone box hit { from: chipX, chipY; size: wide, MAP_CHIP_HEIGHT; corner: RADIUS_CARD; cursor: pointer; active: isShown; label: name }
+        on enter hit { impulse bump POP_KICK; emit hover(code) }
+        on leave hit { emit hover(-code) }
+        on press hit while not isUseOther { emit press(arg) }
+        on press hit while isUseOther { emit other(arg) }
+    }
+}

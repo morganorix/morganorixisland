@@ -1,0 +1,46 @@
+part PageBattery {
+    // Battery page: gauge, power modes and power settings.
+    page battery "Battery" {
+        let MODES_WIDTH = (PAGE_WIDTH - 2 * GAP) / 3                       // three cards share the width
+        let CHG_LIST_HEIGHT = min(chgList.count, SELECT_ROWS) * OPT_HEIGHT  // = unfolded Select
+        let chgShown = isChgLimit or chgAlive > 0.5
+        let isBatterySeen = open and view == battery
+        column pg_battery { at: PAGE_X, PAGE_Y
+            Page("BATTERY", navigateBack) {
+                //  No battery: a message instead of the gauge and its figures, and nothing automatic.
+                Hint("No battery") { show: not bat.present }
+                BatteryHead(isBatteryPlugged, batSub, batUp, batPercent, batLevel, isWaiting: isBatteryWaiting, isSeen: isBatterySeen) { show: bat.present }
+                Pairs(batKeys, batValues, batRows, w: PAGE_WIDTH) { show: bat.present }
+                column { gap: GAP
+                    Section("Power mode")
+                    row { gap: GAP
+                        ModeCard(Icons.leaf, "Power saver", "without turbo, at 70 %", power_mode == 0, setPowerMode, 0, w: MODES_WIDTH, isWaiting: isBatteryWaiting, isSeen: isBatterySeen)
+                        ModeCard(Icons.gauge, "Balanced", "turbo on demand", power_mode == 1, setPowerMode, 1, w: MODES_WIDTH, isWaiting: isBatteryWaiting, isSeen: isBatterySeen)
+                        ModeCard(Icons.bolt, "Performance", "CPU at full speed", power_mode == 2, setPowerMode, 2, w: MODES_WIDTH, isWaiting: isBatteryWaiting, isSeen: isBatterySeen)
+                    }
+                }
+                column { show: bat.present; gap: GAP
+                    Section("Automatic")
+                    SwitchRow(Icons.leaf, "Saver on battery", "unplugged in saver, plugged back in your mode", power_auto_eco, flipAutoEco)
+                    SwitchRow(Icons.lowBattery, "Low battery alert", "a notification at 20 % and at 10 %", battery_alert, flipBatAlert)
+                    SwitchRow(Icons.sleep, "Sleep at 5 %", "before the battery cuts out", battery_sleep, flipBatSleep)
+                    column { gap: if(chgShown, GAP * clamp(chg_row.height / ROW_HEIGHT, 0, 1), 0)
+                        SwitchRow(Icons.plug, "Charge limit", "stop charging at the chosen level", isChgLimit, chgSwitch)
+                        column chg_row { show: chgShown
+                            Vanish(isChgLimit, PAGE_WIDTH, ROW_HEIGHT + if(isChgOpen, CHG_LIST_HEIGHT, 0), card, corner: RADIUS_CARD,
+                                  uid: if(isChgLimit, 1, 0), isFresh: isChgLimit) {
+                                whole {
+                                    FieldRow(Icons.hourglass, "Stop at") {
+                                        Select(chgName, isChgOpen, chgMenu, chgList.count) {
+                                            for d in chgList { SelectItem(d.name, d.on, setChgLimit, d.index) }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

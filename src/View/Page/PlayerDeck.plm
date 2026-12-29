@@ -1,0 +1,70 @@
+// Large player: opened by the drop under the pill (Layout/Bar.plm), without header or back; or by a click
+// on the player card of home (Widget/Player.plm, `isDeckDirect`): header "← LECTEUR", back to
+// home (the equalizer moves up as much as needed to fit in PAGE_MAX_HEIGHT).
+// On the blurred cover: the players, the disc in its progress ring, the title, ⏮ ⏯ ⏭, then
+// the equalizer: its presets (the "Custom" chip lights up when the curve is touched) and its curve.
+
+part PagePlayerDeck {
+    // Large player page: disc, playback controls and equalizer.
+    page playerDeck "Player" {
+        let DECK_BACK_HEIGHT = 420              // blurred background, from the rule under the bar
+        let DECK_CHIP_HEIGHT = 24               // row of chips (players, presets)
+        let DECK_DISC_Y = 32
+        let DECK_TITLE_Y = 352
+        let DECK_SUB_Y = 378
+        let DECK_BUTTON_Y = 432               // middle of ⏮ ⏯ ⏭
+        let DECK_PLAY_DIAMETER = 60               // ⏯: green circle
+        let DECK_SKIP_DIAMETER = 44               // ⏮ ⏭
+        let DECK_BUTTON_GAP = 24
+        let DECK_RULE_Y = 482              // rule before the equalizer
+        let DECK_EQUALIZER_Y = 506                // middle of the "ÉGALISEUR" and presets row
+        let DECK_PRESETS_X = 104           // start of the presets, after the title
+        let DECK_CURVE_Y = 530
+        let DECK_HEAD_HEIGHT = if(isDeckDirect, PAGE_HEAD_HEIGHT + SPACE_SMALL, 0)   // header and its gap (Page, gap: SPACE_SMALL)
+        let DECK_SQUEEZE = max(DECK_HEAD_HEIGHT + DECK_CURVE_Y + EQUALIZER_HEIGHT - PAGE_MAX_HEIGHT, 0)   // lift of the equalizer
+        let DECK_HEIGHT = DECK_CURVE_Y - DECK_SQUEEZE + EQUALIZER_HEIGHT
+        PlayerBackdrop(player_cover, hasPlayerArt, PAGE_X - PAD, barHeight, PANEL_WIDTH, PAGE_Y - barHeight + DECK_HEAD_HEIGHT + DECK_BACK_HEIGHT)
+        column pg_player_deck { at: PAGE_X, PAGE_Y
+            Page("PLAYER", navigateBack, hasHead: isDeckDirect, gap: SPACE_SMALL) {
+                group {
+                    size: PAGE_WIDTH, DECK_HEIGHT
+                    row { at: PAGE_WIDTH / 2, DECK_CHIP_HEIGHT / 2; anchor: center middle; gap: SPACE_SMALL
+                        for p in playerList {
+                            ChipButton(p.name, playerChoose, tone: if(p.on, background, dim), fill: if(p.on, green, chipBackground), isRound: true, arg: p.index)
+                        }
+                    }
+                    group {
+                        move: 0, DECK_DISC_Y
+                        PlayerDisc(player_cover, hasPlayerArt, isPlayerPlaying, playerElapsed, player.length,
+                                   isPlayerDragging, playerDragValue, player.can_seek, playerGrab, playerDrag, playerSeek, isAwake: open)
+                    }
+                    Headline(playerTitle, x: PAGE_WIDTH / 2, y: DECK_TITLE_Y, ax: ALPHA_MID, ay: ALPHA_MID, w: PAGE_WIDTH - 2 * SPACE_XXL)
+                    Body(playerSub, x: PAGE_WIDTH / 2, y: DECK_SUB_Y, ax: ALPHA_MID, ay: ALPHA_MID, w: PAGE_WIDTH - 2 * SPACE_XXL)
+                    row { at: PAGE_WIDTH / 2, DECK_BUTTON_Y; anchor: center middle; gap: DECK_BUTTON_GAP; align: center
+                        IconButton(Icons.skipPrevious, playerPrevious, w: DECK_SKIP_DIAMETER, h: DECK_SKIP_DIAMETER, glyph: ICON_EXTRA_LARGE, isEnabled: canPlayerPrevious and not playerLocked, isRound: true, rest: 0)
+                        IconButton(Icons.pause, playerToggle, isEnabled: not playerLocked, w: DECK_PLAY_DIAMETER, h: DECK_PLAY_DIAMETER, tone: green, fg: background, glyph: ICON_EXTRA_LARGE, isRound: true, rest: ALPHA_FULL) { show: isPlayerPlaying }
+                        IconButton(Icons.play, playerToggle, isEnabled: not playerLocked, w: DECK_PLAY_DIAMETER, h: DECK_PLAY_DIAMETER, tone: green, fg: background, glyph: ICON_EXTRA_LARGE, isRound: true, rest: ALPHA_FULL) { show: not isPlayerPlaying }
+                        IconButton(Icons.skipNext, playerNext, w: DECK_SKIP_DIAMETER, h: DECK_SKIP_DIAMETER, glyph: ICON_EXTRA_LARGE, isEnabled: canPlayerNext and not playerLocked, isRound: true, rest: 0)
+                    }
+                    line { from: 0, DECK_RULE_Y - DECK_SQUEEZE; to: PAGE_WIDTH, DECK_RULE_Y - DECK_SQUEEZE; width: 1; color: line }
+                    Label("EQUALIZER", tone: dim, x: 0, y: DECK_EQUALIZER_Y - DECK_SQUEEZE, ay: ALPHA_MID)
+                    row deck_presets { at: DECK_PRESETS_X, DECK_EQUALIZER_Y - DECK_SQUEEZE; anchor: left middle; view: PAGE_WIDTH - DECK_PRESETS_X, DECK_CHIP_HEIGHT; gap: SPACE_SMALL; align: center
+                        for e in equalizerList {
+                            ChipButton(e.name, equalizerChoose, tone: if(e.on, background, dim), fill: if(e.on, green, chipBackground), isRound: true, arg: e.index)
+                        }
+                        ChipButton("Custom", equalizerChoose, tone: if(isEqualizerCustom, background, dim), fill: if(isEqualizerCustom, green, chipBackground), isRound: true, isEnabled: false)
+                    }
+                    group {
+                        move: 0, DECK_CURVE_Y - DECK_SQUEEZE
+                        EqualizerCurve(equalizerBands[0].level, equalizerBands[1].level, equalizerBands[2].level,
+                                       equalizerBands[EQUALIZER_BAND_3].level, equalizerBands[EQUALIZER_BAND_4].level, equalizerBands[EQUALIZER_BAND_5].level) {
+                            for b in equalizerBands {
+                                EqualizerHandle(b.label, b.level, b.gain, b.index, equalizerBand, equalizerGrab)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

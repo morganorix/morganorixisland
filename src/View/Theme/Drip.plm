@@ -1,0 +1,214 @@
+// The theme drop: a single matter with the pill, a thread that stretches and snaps.
+// The whole fall (durations, curves, constants) is written here and nowhere else.
+
+language 0.1
+import "Motion.plm"
+library Drip {
+    //  The fall lasts DRIP_SNAP + DRIP_FLIGHT: src/Controller/Theme.luau waits that long (FALL_MS)
+    //  before the impact: change both.
+    let DRIP_SNAP = 1                // s: the thread stretches, then snaps
+    let DRIP_FLIGHT = 0.5            // s: free fall, from the break to the floor
+    let DRIP_IMPACT = DRIP_SNAP + DRIP_FLIGHT
+    let DROP_GROW_FROM = 0.12        // s after the impact: the squash is seen, then the drop grows…
+    let DROP_GROW = 0.45             // s: …up to the corners of the screen (SWAP_MS of Controller/Theme.luau follows)
+    let DRIP_CLOCK_END = 4           // s: the clock stops, the pill has stopped wobbling
+
+    //  The drop itself, shared by its fall (DripPill) and its landing (DropLanding).
+    let DRIP_HANG = 88               // px under the edge at rest: center of the drop at the break
+    let DRIP_CREEP = 250             // px/s at the break
+    let DRIP_JELLY = 0.2             // elongation of the drop at the break, then a damped swing
+    let DRIP_JELLY_DECAY = 5
+    let DRIP_JELLY_RATE = 1500
+    let DRIP_RUSH_PER_SPEED = 0.00009   // elongation per px/s in flight…
+    let DRIP_RUSH_MAX = 0.16         // …at most
+    let DRIP_SHADOW_SPREAD = 6
+    let DRIP_SHADOW_SHADE = 45%
+
+    //  Wobble of the pill (share of its height), read by the pill and by its content (Bar.plm): squeezed
+    //  while the drop pulls, then a damped swing once it is torn off. It reads the clock of the scene, which
+    //  a library cannot declare: `prop dropRun`, seconds since the start of the fall.
+    let WOBBLE_DECAY = 5             // damping of the swing
+    let WOBBLE_RATE = 1250           // speed of the swing
+    let WOBBLE_SWING = 0.3           // amplitude of the swing
+    let WOBBLE_SQUEEZE = 0.11        // squeeze at the break, where the swing starts from
+    let dropSinceSnap = max(dropRun - DRIP_SNAP, 0)
+    let dropHoldShare = clamp(dropRun / DRIP_SNAP, 0, 1)
+    let dropWobble = if(dropRun >= DRIP_SNAP,
+        exp(-WOBBLE_DECAY * dropSinceSnap) * (WOBBLE_SWING * sin(WOBBLE_RATE * dropSinceSnap) - WOBBLE_SQUEEZE * cos(WOBBLE_RATE * dropSinceSnap)),
+        -WOBBLE_SQUEEZE * dropHoldShare * dropHoldShare)
+
+    //  The landed drop, the same one as in DripPill from the impact on: it squashes on the floor, then grows up to the
+    //  corners of the screen, the new wallpaper (`photo`) showing inside from its center out, where it will be. Behind
+    //  it, hidden, awww changes the real one; then the whole clears (`kept` 1 → 0).
+    //  `clockSeconds`: the clock of the fall; `centerX`, `floorY`: center of the screen; `fallHeight`: from the lower edge
+    //  of the bar to the floor; `screenW`, `screenH`: size of the screen.
+    component DropLanding(clockSeconds: number, kept: number, centerX: number, floorY: number, fallHeight: number, radius: number,
+                          screenW: number, screenH: number, photo: image, tint: color, rim: color) {
+        let LAND_SQUASH = 0.42           // squash of the impact
+        let LAND_DECAY = 7
+        let LAND_RATE = 900
+        let EDGE = 8                     // px of drop left around the wallpaper
+        let EDGE_FROM = 0.02             // shares of the growth between which the wallpaper opens up to that edge
+        let EDGE_TO = 0.12
+        let PRELOAD = 0.004              // opacity of the photo during the fall: the engine reads it when first drawn
+        let landed = clockSeconds - DRIP_IMPACT
+        let landSeconds = max(landed, 0)
+        let grown = smooth(DROP_GROW_FROM, DROP_GROW_FROM + DROP_GROW, landSeconds)
+        //  The elongation DripPill ends its fall with: the landing starts from it, without a jump.
+        let impactSpeed = 2 * (fallHeight - DRIP_HANG - DRIP_CREEP * DRIP_FLIGHT) / DRIP_FLIGHT
+        let jellyLeft = DRIP_JELLY * exp(-DRIP_JELLY_DECAY * DRIP_FLIGHT) * cos(DRIP_JELLY_RATE * DRIP_FLIGHT)
+        let landStretch = jellyLeft + clamp(impactSpeed * DRIP_RUSH_PER_SPEED, 0, DRIP_RUSH_MAX)
+        let swing = exp(-LAND_DECAY * landSeconds) * (landStretch * cos(LAND_RATE * landSeconds) - LAND_SQUASH * sin(LAND_RATE * landSeconds))
+        let tall = 1 + swing * (1 - smooth(0, EDGE_TO, grown))
+        let reach = sqrt(screenW * screenW + screenH * screenH) / 2 + EDGE
+        let outer = mix(radius, reach, grown)
+        let inner = (outer - EDGE) * smooth(EDGE_FROM, EDGE_TO, grown)
+        group {
+            opacity: kept
+            pivot: centerX, floorY
+            scale: 1 / tall, tall
+            body {
+                show: landed >= 0
+                color: tint
+                border: 1, rim
+                shadow: 0, 0, DRIP_SHADOW_SPREAD, DRIP_SHADOW_SHADE
+                ellipse { at: centerX, floorY; radius: outer }
+            }
+            group {
+                clip ellipse { at: centerX, floorY; radius: max(inner, 1) }
+                image photo { at: centerX - screenW / 2, floorY - screenH / 2; size: screenW, screenH; fit: cover
+                              opacity: if(inner > 1, 1, PRELOAD) }
+            }
+        }
+    }
+
+    //  Background of the pill and the drop that comes out of it, in one `body`: the drop swells inside, pushes
+    //  the lower edge, stretches a thread which snaps, then falls to `floorY`. `clockSeconds`: the clock of the
+    //  fall, which runs on after the impact; `centerX, top, pillBaseWidth, pillBaseHeight, corner`: the pill at rest; `barHeight`: height of the bar, from
+    //  which the drop, its thread and its floor are computed (an open panel hides what has not fallen); `radius`: of the drop.
+    //  `bellyWidth, bellyHeight`: radii of the two lower corners when the bottom bulges (Layout/Porthole.plm); 0: a plain box.
+    component DripPill(clockSeconds: number, wobble: number, centerX: number, top: number, pillBaseWidth: number, pillBaseHeight: number,
+                       barHeight: number, corner: number, radius: number, floorY: number, tint: color, rim: color,
+                       bellyWidth: number = 0, bellyHeight: number = 0) {
+        //  After the impact the drop is back at its start, hidden inside the pill, ready for the next fall.
+        let fallSeconds = if(clockSeconds < DRIP_IMPACT, clockSeconds, 0)
+        let holdShare = clamp(fallSeconds / DRIP_SNAP, 0, 1)        // 0 → 1 until the break
+        let flightSeconds = max(fallSeconds - DRIP_SNAP, 0)         // s since the break
+        let isTorn = fallSeconds >= DRIP_SNAP
+        let EMERGE_TO = 0.3
+        let emerge = smooth(0, EMERGE_TO, holdShare)
+
+        // ── the pill ──
+        let pillWidthNow = pillBaseWidth * (1 + SQUASH_WIDEN * wobble)
+        let pillHeightNow = pillBaseHeight * (1 - wobble)
+        let rimY = top + barHeight / 2 + barHeight * (1 - wobble) / 2   // lower edge of the wobbling bar
+        //  Bulging bottom: the box stops where the lower corners start, a path draws the rest.
+        let leftX = centerX - pillWidthNow / 2
+        let rightX = centerX + pillWidthNow / 2
+        let bottomY = top + pillBaseHeight / 2 + pillHeightNow / 2
+        let bellyTop = bottomY - bellyHeight
+
+        // ── the drop: swells inside, sinks, then falls ──
+        let GROWN_AT = 0.55              // full radius at this share of the hold (it grows from nothing)
+        let CAP_SINK = 0.4               // the growing drop: center this share of its radius above the edge (a dome)
+        let SINK_POWER = 3               // the sink ends on a cube: its final speed is DRIP_CREEP
+        let grown = radius * smooth(0, GROWN_AT, holdShare)
+        let creepSink = DRIP_CREEP * DRIP_SNAP / SINK_POWER
+        let sinkY = top + barHeight + mix(-grown * CAP_SINK, DRIP_HANG - creepSink, smooth(0, 1, holdShare)) + creepSink * holdShare * holdShare * holdShare
+        //  Gravity such that the drop reaches the floor in DRIP_FLIGHT.
+        let gravity = 2 * (floorY - top - barHeight - DRIP_HANG - DRIP_CREEP * DRIP_FLIGHT) / (DRIP_FLIGHT * DRIP_FLIGHT)
+        let dropY = min(sinkY + DRIP_CREEP * flightSeconds + gravity * flightSeconds * flightSeconds / 2, floorY)
+        let JELLY_AT = 0.6               // share of the hold where it starts
+        let jelly = if(isTorn, DRIP_JELLY * exp(-DRIP_JELLY_DECAY * flightSeconds) * cos(DRIP_JELLY_RATE * flightSeconds), DRIP_JELLY * smooth(JELLY_AT, 1, holdShare))
+        let rush = clamp(gravity * flightSeconds * DRIP_RUSH_PER_SPEED, 0, DRIP_RUSH_MAX)
+        let tall = 1 + jelly + rush
+        let across = 1 / tall
+
+        // ── the thread: from the pill to the waist, from the waist to the drop ──
+        let ROOT_FULL = 0.9              // half width of the thread on the pill, in radii of the drop…
+        let ROOT_DRAINED = 0.55          // …once the pill has drained into it
+        let ROOT_FROM = 0.5              // shares of the hold between which it drains
+        let ROOT_TO = 1
+        let WAIST_SHARE = 0.95           // half width of the waist: share of the radius at the start…
+        let WAIST_SNAP = 1.1             // …px at the break
+        let WAIST_FROM = 0.3             // share of the hold where it starts to thin
+        let SEAT_DEPTH = 0.85            // radii above the center where the thread joins the drop…
+        let SEAT_WIDTH = 0.5            // …and its half width there, in radii
+        let RIM_INSET = 2                // px inside the pill where the thread starts
+        let KNOT_SHARE = 0.42            // where the thread snaps, from the pill to the drop
+        let STUB_DECAY = 16              // the piece left on the pill goes back in…
+        let TAIL_DECAY = 16               // …and the one left on the drop
+        let root = grown * mix(ROOT_FULL, ROOT_DRAINED, smooth(ROOT_FROM, ROOT_TO, holdShare))
+        let waist = mix(grown * WAIST_SHARE, WAIST_SNAP, smooth(WAIST_FROM, 1, holdShare))
+        let seat = dropY - grown * tall * SEAT_DEPTH
+        let seatWidth = grown * across * SEAT_WIDTH
+        let lip = rimY - RIM_INSET
+        let knot = mix(lip, max(seat, lip + 1), KNOT_SHARE)
+        let stubLeft = if(isTorn, exp(-STUB_DECAY * flightSeconds), 1)
+        let stub = (knot - lip) * stubLeft
+        let snapSeat = sinkY - grown * (1 + DRIP_JELLY) * SEAT_DEPTH          // the seat as it was at the break
+        let tail = if(isTorn, (snapSeat - mix(top + barHeight - RIM_INSET, snapSeat, KNOT_SHARE)) * exp(-TAIL_DECAY * flightSeconds), seat - knot)
+        let tipTop = lip + stub + if(isTorn, RIM_INSET * (1 - stubLeft), 0)
+        //  The piece left on the pill: its torn end rounds off at once, it sinks into a low dome and is gone
+        //  (its foot is tangent to the edge: no blend then, which would leave a bump on it).
+        let CURVE_PULL = 0.3             // control of the curves of the root
+        let ROUND_RATE = 30              // speed at which the torn end rounds off
+        let DOME_SPREAD = 3.4            // the dome widens to this many roots as it sinks
+        let DOME_TIP = 0.28              // half width of the rounded end, in half widths of the dome…
+        let DOME_SIDE = 0.5              // …and of its side, wider: a slope, not a wall
+        let DOME_DEPTH = 12              // px inside the pill where the dome is closed: no seam on the edge
+        let DOME_JOINT = 0.5             // where the side turns into the rounded end (1: a flat cut end)
+        let rounding = if(isTorn, 1 - exp(-ROUND_RATE * flightSeconds), 0)
+        let stubRoot = root * mix(DOME_SPREAD, 1, stubLeft)
+        let stubWidth = mix(waist, stubRoot * DOME_TIP, rounding)
+        let stubSide = mix(waist, stubRoot * DOME_SIDE, rounding)
+        let stubBase = lip - DOME_DEPTH * rounding
+        let foot = mix(lip, rimY, rounding)
+        let stubPull = mix(foot, tipTop, CURVE_PULL * (1 - rounding))
+        let jointShare = mix(1, DOME_JOINT, rounding)
+        let stubJoint = mix(stubPull, tipTop, jointShare)
+        let jointWidth = mix(stubSide, stubWidth, jointShare)
+        let tipDrop = seat - max(tail, 0)
+        //  Tangent to the drop where the thread joins it: no shoulder.
+        let TIP_SHARE = 0.6              // half width of the torn tip, in seat widths…
+        let TIP_BLUNT = 26               // …blunt again when the tail is shorter than this (px)
+        let SHOULDER_SLOPE = 1.25
+        let SHOULDER_MAX = 0.92          // share of the tail the shoulder may climb
+        let tipWidth = if(isTorn, mix(seatWidth * TIP_SHARE, waist, smooth(0, TIP_BLUNT, tail)), waist)
+        let shoulder = max(seat - (seatWidth - tipWidth) * tall / across * SHOULDER_SLOPE, mix(seat, tipDrop, SHOULDER_MAX))
+
+        // ── drawing ──
+        let ROOT_BLEND = 6
+        let DROP_BLEND = 11              // the drop melts into the pill, then parts from it…
+        let PART_FROM = 0.4              // …between these shares of the hold
+        let PART_TO = 0.75
+        let TAIL_BLEND = 4               // the thread melts into the drop, its torn end is round
+        body {
+            color: tint
+            border: 1, rim
+            shadow: 0, 0, DRIP_SHADOW_SPREAD, DRIP_SHADOW_SHADE
+            box { from: leftX, bottomY - pillHeightNow; size: pillWidthNow, pillHeightNow - bellyHeight; corner: corner }
+            path { move leftX, bellyTop - corner
+                   line leftX, bellyTop
+                   curve leftX + bellyWidth, bottomY via leftX, bottomY
+                   line rightX - bellyWidth, bottomY
+                   curve rightX, bellyTop via rightX, bottomY
+                   line rightX, bellyTop - corner
+                   close; show: bellyHeight > 0 }
+            path { move centerX - stubRoot, stubBase
+                   line centerX - stubRoot, foot
+                   curve centerX - jointWidth, stubJoint via centerX - stubSide, stubPull
+                   curve centerX, tipTop via centerX - stubWidth, tipTop
+                   curve centerX + jointWidth, stubJoint via centerX + stubWidth, tipTop
+                   curve centerX + stubRoot, foot via centerX + stubSide, stubPull
+                   line centerX + stubRoot, stubBase
+                   close; blend: ROOT_BLEND * emerge * (1 - rounding); show: emerge > 0 }
+            path { move centerX - seatWidth, seat
+                   curve centerX - tipWidth, tipDrop via centerX - tipWidth, shoulder
+                   line centerX + tipWidth, tipDrop
+                   curve centerX + seatWidth, seat via centerX + tipWidth, shoulder
+                   close; blend: TAIL_BLEND; show: emerge > 0 }
+            ellipse { at: centerX, dropY; radius: grown; scale: across, tall; blend: DROP_BLEND * emerge * (1 - smooth(PART_FROM, PART_TO, holdShare)); show: emerge > 0 }
+        }
+    }
+}

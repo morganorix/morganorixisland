@@ -1,0 +1,9 @@
+[Plymouth Theme]
+Name=Pleamar
+Description=Loading curtain of the pleamar menu, before the session
+ModuleName=script
+
+[script]
+ImageDir=/usr/share/plymouth/themes/pleamar
+ScriptFile=/usr/share/plymouth/themes/pleamar/pleamar.script
+ConsoleLogBackgroundColor=0x101418

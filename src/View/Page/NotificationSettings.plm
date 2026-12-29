@@ -1,0 +1,14 @@
+part PageNotificationSettings {
+    // Notification settings page: how notifications are shown.
+    page notificationSettings "Notifications" {
+        column pg_notification_settings { at: PAGE_X, PAGE_Y
+            Page("NOTIFICATIONS", navigateBack) {
+                FieldRow(Icons.hourglass, "Delay") {
+                    Select(toastSecsName, isToastSecsOpen, toastSecsMenu, toastSecsList.count) {
+                        for d in toastSecsList { SelectItem(d.name, d.on, setToastSeconds, d.index) }
+                    }
+                }
+            }
+        }
+    }
+}

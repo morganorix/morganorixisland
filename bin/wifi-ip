@@ -1,0 +1,133 @@
+#!/usr/bin/env bash
+# IP settings of a wifi network saved by iwd (src/Controller/Wifi.luau).
+#   get SSID                    one line per key, tab-separated fields:
+#                               dhcp 0|1 · address · netmask · gateway · dns <a b>
+#   ip SSID auto                back to DHCP (Address, Netmask, Gateway removed)
+#   ip SSID ADDR MASK GW        static IPv4
+#   dns SSID auto               DNS received from the network (DNS removed)
+#   dns SSID A [B]              forced DNS (also with DHCP: iwd replaces those of the router)
+# Only the Address, Netmask, Gateway and DNS keys of [IPv4] are touched; the file (which holds the
+# network key) never goes through a user file: read and rewritten as root (sudo -n), mode 600,
+# replaced in one go (mv). Connected network: reconnects.
+# Codes: 0 ok · 1 error (sudo refused included) · 2 value refused · 3 unknown network (message on stderr).
+set -euo pipefail
+LC_ALL=C; export LC_ALL
+
+DIR=${IWD_DIR:-/var/lib/iwd}             # IWD_DIR: tests on a dummy folder, without sudo
+if [[ -n ${IWD_DIR:-} ]]; then ROOT=(); else ROOT=(sudo -n); fi
+IP_RE='^((25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])\.){3}(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])$'
+
+DIE_PREFIX=""
+. "${0%/*}/lib/common.sh"
+
+valid_ip() { [[ $1 =~ $IP_RE ]] || die 2 "invalid address: $1"; }
+
+# Contiguous mask (255.255.255.0, not 255.0.255.0), neither 0.0.0.0 nor 255.255.255.255.
+valid_mask() {
+    valid_ip "$1"
+    local IFS=. o n=0
+    for o in $1; do n=$(( (n << 8) | o )); done
+    local inv=$(( ~n & 0xFFFFFFFF ))
+    (( n != 0 && inv != 0 && (inv & (inv + 1)) == 0 )) || die 2 "invalid netmask: $1"
+}
+
+# File name as iwd does: as is if alphanumeric, space, "_", "-"; else "=" + hex.
+file_of() {
+    local ssid=$1 base ext refusal
+    (( ${#ssid} >= 1 && ${#ssid} <= 32 )) || die 2 "invalid network name"
+    if [[ $ssid =~ ^[A-Za-z0-9\ _-]+$ ]]; then base=$ssid
+    else base="=$(printf '%s' "$ssid" | od -An -tx1 | tr -d ' \n')"; fi
+    for ext in psk open 8021x; do
+        # `test` writes nothing: anything on stderr is sudo saying no.
+        if refusal=$("${ROOT[@]}" test -f "$DIR/$base.$ext" 2>&1); then printf '%s\n' "$DIR/$base.$ext"; return; fi
+        [[ -z $refusal ]] || die 1 "no right to read the saved networks (sudo refused)"
+    done
+    die 3 "unknown network: $ssid"
+}
+
+# Keys of [IPv4] (values without surrounding blanks).
+read_ipv4() {
+    "${ROOT[@]}" cat "$1" | awk '
+        /^[ \t]*\[/ { sec = $0; gsub(/[ \t\[\]]/, "", sec); next }
+        sec == "IPv4" && index($0, "=") {
+            k = substr($0, 1, index($0, "=") - 1); v = substr($0, index($0, "=") + 1)
+            gsub(/^[ \t]+|[ \t]+$/, "", k); gsub(/^[ \t]+|[ \t]+$/, "", v)
+            print k "\t" v
+        }'
+}
+
+# Rewrites [IPv4]: removes the `drop` keys (space-separated), adds the `add` lines
+# ("Key=value" separated by \n) at the end of the section; section created if needed.
+rewrite() {
+    local f=$1 drop=$2 add=$3
+    "${ROOT[@]}" cat "$f" | awk -v drop=" $drop " -v add="$add" '
+        function flush() { if (add != "") print add; add = "" }
+        /^[ \t]*\[/ {
+            if (sec == "IPv4") { flush(); print "" }
+            sec = $0; gsub(/[ \t\[\]]/, "", sec); if (sec == "IPv4") had = 1
+            print; next
+        }
+        sec == "IPv4" && index($0, "=") {
+            k = substr($0, 1, index($0, "=") - 1); gsub(/^[ \t]+|[ \t]+$/, "", k)
+            if (index(drop, " " k " ")) next
+        }
+        sec == "IPv4" && $0 ~ /^[ \t]*$/ { next }
+        { print }
+        END {
+            if (sec == "IPv4") flush()
+            else if (!had && add != "") { print ""; print "[IPv4]"; print add }
+        }' | "${ROOT[@]}" sh -c 'umask 077; cat > "$1"' sh "$f.new"
+    "${ROOT[@]}" mv -f "$f.new" "$f"
+}
+
+# Wifi interface connected to `ssid`; nothing otherwise.
+station_of() {
+    local d
+    for d in /sys/class/net/*/wireless; do
+        [[ -e $d ]] || continue
+        d=${d%/wireless}; d=${d##*/}
+        if iwctl station "$d" show 2>/dev/null | sed 's/\x1b\[[0-9;]*m//g' \
+            | awk -v s="$1" '$1 == "Connected" && $2 == "network" { n = $0; sub(/^[ \t]*Connected network[ \t]+/, "", n); sub(/[ \t]+$/, "", n); if (n == s) f = 1 } END { exit !f }'; then
+            printf '%s\n' "$d"; return
+        fi
+    done
+}
+
+reconnect() {
+    [[ -n ${IWD_DIR:-} ]] && return
+    local dev; dev=$(station_of "$1")
+    [[ -n $dev ]] || return 0
+    sleep 0.5                                # iwd rereads the file (inotify) before reconnecting
+    timeout 10 iwctl station "$dev" disconnect >/dev/null 2>&1 || true
+    timeout 20 iwctl station "$dev" connect "$1" >/dev/null 2>&1 || die 1 "reconnect failed: $1"
+}
+
+cmd=${1:-}; ssid=${2:-}
+[[ -n $cmd && -n $ssid ]] || die 1 "usage: wifi-ip get|ip|dns SSID …"
+case $cmd in
+    get)
+        f=$(file_of "$ssid")
+        read_ipv4 "$f" | awk -F '\t' '
+            $1 == "Address" { a = $2 } $1 == "Netmask" { m = $2 } $1 == "Gateway" { g = $2 } $1 == "DNS" { d = $2 }
+            END { printf "dhcp\t%d\naddress\t%s\nnetmask\t%s\ngateway\t%s\ndns\t%s\n", a == "", a, m, g, d }'
+        ;;
+    ip)
+        if [[ ${3:-} == auto && $# -eq 3 ]]; then
+            f=$(file_of "$ssid"); rewrite "$f" "Address Netmask Gateway" ""
+        elif [[ $# -eq 5 ]]; then
+            valid_ip "$3"; valid_mask "$4"; valid_ip "$5"
+            f=$(file_of "$ssid"); rewrite "$f" "Address Netmask Gateway" "Address=$3"$'\n'"Netmask=$4"$'\n'"Gateway=$5"
+        else die 1 "usage: wifi-ip ip SSID auto | ADDR MASK GW"; fi
+        reconnect "$ssid"
+        ;;
+    dns)
+        if [[ ${3:-} == auto && $# -eq 3 ]]; then
+            f=$(file_of "$ssid"); rewrite "$f" "DNS" ""
+        elif [[ $# -eq 3 || $# -eq 4 ]]; then
+            valid_ip "$3"; [[ $# -eq 4 ]] && valid_ip "$4"
+            f=$(file_of "$ssid"); rewrite "$f" "DNS" "DNS=${*:3}"
+        else die 1 "usage: wifi-ip dns SSID auto | A [B]"; fi
+        reconnect "$ssid"
+        ;;
+    *) die 1 "usage: wifi-ip get|ip|dns SSID …" ;;
+esac

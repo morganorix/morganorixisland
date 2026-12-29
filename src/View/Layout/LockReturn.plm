@@ -1,0 +1,54 @@
+// The end of the lock screen (lock.plm and its bench): the drops and the bar they form, which goes up to the
+// place of the menu's pill, with its workspace dots. It reads no scene state: the moment of the opening comes
+// as parameters and the dots as children (the language cannot pass a model).
+
+import "../Theme/Tokens.plm"
+import "../Component/Surfaces.plm"
+import "../Widget/Lock.plm"
+import "../Widget/Workspaces.plm"
+
+library LockReturnUi {
+    // The holed bubble, its drops, the bar they form and its dots, over a box `w × h` centred on the screen
+    // `screenW × screenH`. `isOn`: the lock is opening. `age`, `radius`, `seed`, `origin`, `burst`: as
+    // LockOpening. `rallyX`, `rallyY`: where the drops meet (screen pixels); `travel` 0..1: way from there to the
+    // top centre; `growX`, `growY`: size of the bar as a share of the folded pill; `dotsShown` 0..1; `active`:
+    // the active workspace (0: none); `stretch`: share of height the bar gains and of width it loses (constant
+    // volume); `slide` 0..1: share of the horizontal way; `pill` 0..1: the real pill comes under the drawn bar, which then
+    // fades. Children: the `WorkspaceRow(DOT_STEP)` of its WorkspaceDot (written by
+    // the caller: the engine overflows its stack when `children` is handed on to another component).
+    component LockReturn(w: number, h: number, screenW: number, screenH: number, isOn: bool, age: number,
+                         radius: number, seed: number, origin: number, burst: number, rallyX: number, rallyY: number,
+                         travel: number, growX: number, growY: number, dotsShown: number, active: number,
+                         stretch: number, pill: number, slide: number) {
+        size: w, h
+        let left = 0.5 * (w - screenW)
+        let top = 0.5 * (h - screenH)
+        // the bar of the menu being formed: from where the drops meet to its place at the top centre
+        let barX = mix(rallyX, 0.5 * screenW, slide)
+        // BAR_TOP and BAR_HEIGHT are repeated in Service/OpeningMotion (BAR_HALF, BAR_REST)
+        let barY = mix(rallyY, BAR_TOP + 0.5 * BAR_HEIGHT * (1 + stretch), travel)
+        let halfX = 0.5 * PILL_WIDTH * mix(growX, 1, travel) / (1 + stretch)
+        let halfY = 0.5 * BAR_HEIGHT * mix(growY, 1, travel) * (1 + stretch)
+        group { show: isOn and pill > 0
+            opacity: smooth(0, 0.5, pill)
+            // cut above the top of the menu surface, as the real pill's shadow is
+            clip box { from: left + barX - PILL_WIDTH, top + BAR_TOP; size: 2 * PILL_WIDTH, screenH }
+            DripPill(0, 0, left + barX, top + barY - halfY, 2 * halfX, 2 * halfY, BAR_HEIGHT, CORNER_RADIUS, 0, 0, background, edge)
+        }
+        group { show: isOn and (burst > 0 or growX > 0) and pill < 1
+            opacity: 1 - smooth(0.5, 1, pill)
+            LockOpening(w, h, screenW, screenH, age, radius, seed, origin, barX, barY, halfX, halfY, CORNER_RADIUS, burst)
+        }
+        group { show: isOn and dotsShown > 0
+            opacity: dotsShown
+            // the dots are squashed with the bar which holds them
+            pivot: left + barX, top + barY
+            scale: 1 / (1 + stretch), 1 + stretch
+            group {
+                move: left + barX - 0.5 * (WORKSPACE_COUNT - 1) * DOT_STEP - DOT_RADIUS, top + barY - 0.5 * DOT_HEIGHT
+                children
+            }
+            WorkspaceRestDrop(left + barX + (active - 0.5 * (WORKSPACE_COUNT + 1)) * DOT_STEP, top + barY) { show: active > 0 }
+        }
+    }
+}

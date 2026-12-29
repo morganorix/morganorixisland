@@ -1,0 +1,25 @@
+part PageSettings {
+    //  The Settings menus (src/Model/SettingsTree.luau), written by src/Controller/Settings.luau.
+    //  Two identical pages take turns (src/Core/Support/SettingsNav.luau): an opened menu fills the one
+    //  that is not on screen, to slide over the previous one like a separate page.
+    //  Icons: same order as SettingsTree.ICONS (checked by the lint).
+    page settings "Settings" {    // pleamar-lint: allow page-file -- relayed pages
+        column pg_settings { at: PAGE_X, PAGE_Y
+            Page(settingsHead, navigateBack) {
+                for r in settingsRows {
+                    SettingsRow(r, view == settings and nav == r.index, settingsNavigate, navigateTo, navPoint)
+                }
+            }
+        }
+    }
+    // Second Settings page: the other half of the relay, filled with the menu that slides in.
+    page settingsNext "Settings" {
+        column pg_settings_next { at: PAGE_X, PAGE_Y
+            Page(settingsNextHead, navigateBack) {
+                for r in settingsNextRows {
+                    SettingsRow(r, view == settingsNext and nav == r.index, settingsNavigate, navigateTo, navPoint)
+                }
+            }
+        }
+    }
+}

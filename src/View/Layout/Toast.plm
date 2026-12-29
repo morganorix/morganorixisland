@@ -1,0 +1,86 @@
+// The toast of the last notification: a drop pushes the bottom of the pill, which bulges then gives way,
+// detaches, swells into a card (Motion.Droplet); at the deadline or on ✕ it
+// swells then shrinks toward its center (Motion.Vanish). A ring (CountRing) around the ✕ shows the time
+// left; it stops, like the countdown, while the mouse is on the toast.
+
+part Toast {
+    let TOAST_WIDTH = 300
+    let POLKIT_WIDTH = 460
+    //  1: password toast. A running Vanish keeps its width: no reset when the toast leaves.
+    prop toastWide = 0
+    on change isToastShown while isToastShown { toastWide: if(isToastPolkit, 1, 0) ~0ms }
+    on change isToastPolkit while isToastShown { toastWide: if(isToastPolkit, 1, 0) ~0ms }
+    let BUBBLE_WIDTH = if(toastWide > 0.5, POLKIT_WIDTH, TOAST_WIDTH)
+    let TOAST_HEIGHT = 70
+    let TOAST_Y = BAR_HEIGHT + SPACE_XXL     // top of the card: the drop goes down before swelling
+    let X_AT = BUBBLE_WIDTH - 14         // center of the ✕, in card coordinates
+    let X_HIT = 22                   // zone of the ✕
+    let TOAST_PAD = 12               // inset of the texts
+    let HEAD_Y = 16                  // head row: bell, "app · il y a", ✕
+    let HEAD_X = 28                  // "app · il y a", after the bell
+    let TITLE_Y = 36
+    let BODY_Y = 54
+    let HEAD_TAIL = 70               // room left on the right: head, title, body
+    let TOAST_TITLE_TAIL = 40
+    let TOAST_BODY_TAIL = 30
+    let TOAST_COUNT_TAIL = 70         // …of the body when the CountBadge is there
+    let DROP_RADIUS = 22                  // drop (Motion.Droplet): radius, fall
+    let DROP_REACH = 40
+    let ACT_HEIGHT = CTL_HEIGHT + SPACE_MEDIUM         // row of NoteActions (saved file, QR code)
+    let ACT_WIDTH = (TOAST_WIDTH - 2 * TOAST_PAD - SPACE_SMALL) / 2
+    let ASK_TEXT_WIDTH = POLKIT_WIDTH - 2 * ASK_PAD_X     // password request (PolkitAsk), alone in its toast
+    let ASK_NOW = ASK_HEIGHT + if(isPolkitWrong or isPolkitLocked, ASK_MESSAGE_HEIGHT, 0)
+    let ASK_SHOWN = if(isPolkitOk, ASK_HEAD_HEIGHT, ASK_NOW)       // success: the header only
+    let TOAST_FULL_HEIGHT = if(isToastPolkit, ASK_SHOWN + 2 * ASK_PAD_Y, TOAST_HEIGHT + if(isToastSaved or toastQr > 0, ACT_HEIGHT, 0))
+    //  The zones outside Vanish: a zone in the slot of a component is not seen by the rules.
+    //  Under "do not disturb", only the toast of a password request (isToastPolkit) shows.
+    group {
+        show: isToastOut
+        zone box toastbox { from: CENTER_X - BUBBLE_WIDTH / 2, TOAST_Y; size: BUBBLE_WIDTH, TOAST_FULL_HEIGHT; corner: CORNER_RADIUS; cursor: pointer; label: "Open the notification" }
+        //  Password request: a missed press does not open the center (under the ✕, declared after).
+        zone box toast_ask_gap { from: CENTER_X - BUBBLE_WIDTH / 2, TOAST_Y; size: BUBBLE_WIDTH, TOAST_FULL_HEIGHT; active: isToastPolkit }
+        zone box toast_close_hit { at: CENTER_X - BUBBLE_WIDTH / 2 + X_AT, TOAST_Y + HEAD_Y; size: X_HIT, X_HIT; corner: RADIUS_CTL; cursor: pointer; label: if(isToastPolkit and not isPolkitOk, "Cancel", "Close the bubble") }
+        let toastOver = toastbox.hover or toast_close_hit.hover
+        on change toastOver { isToastHold = toastOver }
+    }
+    let SHOWN = isToastOut and portholeDrop < PORTHOLE_CLEAR      // the porthole folds first
+    //  The card: BUBBLE_WIDTH × TOAST_HEIGHT, centered on the pill; its content in card coordinates.
+    Droplet(SHOWN, CENTER_X, BAR_HEIGHT, TOAST_Y, BUBBLE_WIDTH, TOAST_FULL_HEIGHT, background, edge, corner: CORNER_RADIUS, r: DROP_RADIUS, reach: DROP_REACH, wall: pillWidth - CORNER_RADIUS * 2,
+            hasTrack: isPolkitOk)   // success: the background shrinks in place, without a jump
+    group { move: CENTER_X - BUBBLE_WIDTH / 2, TOAST_Y
+    Vanish(SHOWN, BUBBLE_WIDTH, TOAST_FULL_HEIGHT, background, corner: CORNER_RADIUS, isBorn: true) {
+        group { show: not isToastPolkit
+            Glyph(Icons.bell, sz: ICON_SMALL, tone: green, x: HEAD_Y, y: HEAD_Y, ax: ALPHA_MID, ay: ALPHA_MID)
+            Meta("{toast.app} · {toast.ago}", x: HEAD_X, y: HEAD_Y, ay: ALPHA_MID, w: BUBBLE_WIDTH - HEAD_TAIL)
+            Title(toast.title, wt: WEIGHT_BOLD, x: TOAST_PAD, y: TITLE_Y, ay: ALPHA_MID, w: BUBBLE_WIDTH - TOAST_TITLE_TAIL)
+            Body(toast.body, x: TOAST_PAD, y: BODY_Y, ay: ALPHA_MID, w: BUBBLE_WIDTH - if(toastCount > 1, TOAST_COUNT_TAIL, TOAST_BODY_TAIL))
+            CountBadge(toastCount, BUBBLE_WIDTH - TOAST_PAD, BODY_Y)
+        }
+        Glyph(Icons.close, sz: ICON_SMALL, x: X_AT, y: HEAD_Y, ax: ALPHA_MID, ay: ALPHA_MID, fade: CLOSE_ALPHA + toast_close_hit.hover * (ALPHA_FULL - CLOSE_ALPHA))
+        group { show: isToastTimed and not isToastPolkit; move: X_AT, HEAD_Y
+            CountRing(toastFrac)
+        }
+        group { show: isToastSaved
+            NoteActions("FOLDER", captureSavedOpen, "COPY", captureSavedCopy, w: ACT_WIDTH,
+                        second_mark: captureSavedMark) { move: TOAST_PAD, TOAST_HEIGHT }
+        }
+        group { show: toastQr > 0
+            NoteActions("COPY", captureQrCopy, "OPEN LINK", captureQrOpen, w: ACT_WIDTH, arg: toastQr,
+                        first_mark: if(toastQr == captureQrMarked, captureQrMark, 0),
+                        isPaired: isToastQrLink) { move: TOAST_PAD, TOAST_HEIGHT }
+        }
+        group { show: isToastPolkit
+            PolkitAsk(polkitUser, polkitAction, isPolkitWrong, isPolkitLocked, polkitLeft, polkitLockMin, isToastFocus,
+                      polkitSend, ASK_TEXT_WIDTH, arg: 1, isOk: isPolkitOk, isRunning: SHOWN) { move: ASK_PAD_X, ASK_PAD_Y }
+            input toastPolkitAnswer { at: ASK_PAD_X + ASK_FIELD_TEXT_X, ASK_PAD_Y + ASK_FIELD_Y + ASK_FIELD_HEIGHT / 2 - ASK_INPUT_HEIGHT / 2
+                                        show: not isPolkitLocked and not isPolkitOk
+                                        width: ASK_TEXT_WIDTH - ASK_TAIL_IN - ASK_FIELD_TEXT_X; size: ASK_INPUT_FONT_SIZE; color: ink; family: Theme.font; secret: true; agent: no
+                                        placeholder: "Password"; selection: ring; label: "Password" }
+        }
+    }
+    }
+    on press toastbox { emit toastOpen }
+    //  Success: the ✕ closes the toast, it cancels nothing.
+    on press toast_close_hit while not isToastPolkit or isPolkitOk { isToastShown = false }
+    on press toast_close_hit while isToastPolkit and not isPolkitOk { emit polkitCancel(1) }
+}

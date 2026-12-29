@@ -1,0 +1,113 @@
+// Specific to applications: an application row, a slot of the favorites grid (home)
+// (icon, name, favorite star) and the height of the lists that scroll beyond APPS_ROWS rows (Page/AppFolder).
+
+import "../Theme/Tokens.plm"
+import "../Theme/Icons.plm"
+import "../Theme/Type.plm"
+import "../Theme/Motion.plm"
+import "../Component/Surfaces.plm"
+import "../Component/Rows.plm"
+
+library AppsUi {
+    let STAR_TAIL  = 44             // room of the star, on the right: neither text nor zone of the row
+    let STAR_X     = 22             // center of the star, from the right
+    let STAR_HIT   = 28             // its zone
+    let APPS_ROWS  = 8              // rows visible before the list scrolls
+    let APPS_VIEW_HEIGHT = APPS_ROWS * ROW2_HEIGHT + (APPS_ROWS - 1) * GAP
+    let FAV_TILE_COLS  = 5          // favorites grid of home (AppTile, Page/Root): slots per row…
+    let FAV_TILE_ROWS  = 2          // …and rows (FAV_TILE_COLS × FAV_TILE_ROWS = AppIndex.MAX.favorites)
+    let FAV_TILE_WIDTH     = (PAGE_WIDTH - (FAV_TILE_COLS - 1) * GAP) / FAV_TILE_COLS
+    let FAV_TILE_IMAGE   = 32             // icon of a slot (= image of the appFavorites model, menu.plm)
+    let FAV_TILE_PAD   = SPACE_MEDIUM           // air above the icon and under the name
+    let FAV_TILE_NAME_Y = FAV_TILE_PAD + FAV_TILE_IMAGE + SPACE_EXTRA_SMALL + LINE_HEIGHT / 2   // middle of the name
+    let FAV_TILE_HEIGHT     = FAV_TILE_NAME_Y + LINE_HEIGHT / 2 + FAV_TILE_PAD
+    let FAV_TILE_STAR  = 12             // center of the star, from the top right corner
+    let FAV_TILE_STAR_HIT = 22          // its zone
+    let FAV_TILE_DRAG  = 4              // px travelled beyond which a press becomes a drag
+
+    //  Two-line row: image icon, name, subtitle; the star (full: favorite) on the right,
+    //  visible on hover of the row. Emits on_open(a.n), or on_star(a.n) on the star alone. `isMenu`: a right click
+    //  on the row emits on_menu(a.n) (context menu of a folder page); without it, it does nothing.
+    //  `isSelected`: the picked row; `confirm` (Enter) then opens it. A single highlight, keyboard and
+    //  mouse: hover (row or star) picks it (`point(rank)`, `point(-1 - rank)` when leaving it).
+    component AppRow(a: record, on_open: event, on_star: event, confirm: event, point: event, isSelected: bool = false, rank: number = -1,
+                         isMenu: bool = false, on_menu: event = appMenuNone) {
+        let centerY = ROW2_HEIGHT / 2
+        let over = max(hit.hover, star_hit.hover) > 0.5
+        let on = if(rank >= 0, isSelected, over)
+        prop starFade = 0 ~settle
+        follow starFade = if(on, 1, 0)
+        size: PAGE_WIDTH, ROW2_HEIGHT
+        RowGlow(on, PAGE_WIDTH, ROW2_HEIGHT)
+        image a.icon { at: ICON_X - APP_IMAGE / 2, centerY - APP_IMAGE / 2; size: APP_IMAGE, APP_IMAGE }
+        TwoLines(a.name, a.sub, w: PAGE_WIDTH - TEXT_X - STAR_TAIL)
+        zone box hit { from: 0, 0; size: PAGE_WIDTH - STAR_TAIL, ROW2_HEIGHT; corner: RADIUS_CARD; cursor: pointer; label: "{a.name}" }
+        Glyph(if(a.isFavorite, Icons.star, Icons.starOff), sz: ICON_MEDIUM, tone: if(a.isFavorite, green, ink),
+              x: PAGE_WIDTH - STAR_X, y: centerY, ax: ALPHA_MID, ay: ALPHA_MID, fade: starFade * ALPHA_FULL)
+        zone box star_hit { from: PAGE_WIDTH - STAR_X - STAR_HIT / 2, centerY - STAR_HIT / 2; size: STAR_HIT, STAR_HIT; corner: RADIUS_CTL; cursor: pointer; label: "Favorite {a.name}" }
+        on enter hit while rank >= 0 { emit point(rank) }
+        on enter star_hit while rank >= 0 { emit point(rank) }
+        on leave hit while rank >= 0 and star_hit.hover < 0.5 { emit point(-1 - rank) }       // toward the star: the row stays picked
+        on leave star_hit while rank >= 0 and hit.hover < 0.5 { emit point(-1 - rank) }
+        on press hit { emit on_open(a.n) }
+        on press star_hit { emit on_star(a.n) }
+        on press right hit while isMenu { emit on_menu(a.n) }
+        on confirm while isSelected { emit on_open(a.n) }
+    }
+
+    //  Slot of the favorites grid (FAV_TILE_WIDTH × FAV_TILE_HEIGHT): image icon on top, name below (one line,
+    //  cut); the full star in the top right corner, visible on hover: on_star(a.n). A click without
+    //  dragging emits on_open(a.n) on release (grabbing launches nothing). Dragged beyond FAV_TILE_DRAG px:
+    //  grab(a.n) once, the content follows the mouse, aim(aimed slot) at each change, and on release
+    //  put(aimed slot); aimed slot = 0..FAV_TILE_COLS × FAV_TILE_ROWS - 1 from the pointer and `a.slot`
+    //  (the slot of the copy), -1 outside the grid. `isBusy`: another favorite is dragged, no hover nor
+    //  selection. `isSelected`, `confirm`, `point`, `rank`: like AppRow.
+    component AppTile(a: record, on_open: event, on_star: event, grab: event, aim: event, put: event,
+                      confirm: event, point: event, isSelected: bool = false, rank: number = -1, isBusy: bool = false) {
+        let centerX = FAV_TILE_WIDTH / 2
+        let centerY = FAV_TILE_HEIGHT / 2
+        prop held = 0                   // 1: grabbed, the drag is running
+        prop offsetX = 0 ~settle             // offset of the content: follows the mouse, comes back without bounce
+        prop offsetY = 0 ~settle
+        prop pressX = 0                     // press point, in slot coordinates (pointer = press + offset)
+        prop pressY = 0
+        let pitchX = FAV_TILE_WIDTH + GAP
+        let pitchY = FAV_TILE_HEIGHT + GAP
+        let col = floor((mod(a.slot, FAV_TILE_COLS) * pitchX + pressX + offsetX + GAP / 2) / pitchX)
+        let line = floor((floor(a.slot / FAV_TILE_COLS) * pitchY + pressY + offsetY + GAP / 2) / pitchY)
+        let target = if(col >= 0 and col < FAV_TILE_COLS and line >= 0 and line < FAV_TILE_ROWS, line * FAV_TILE_COLS + col, -1)
+        let dragging = held > 0.5
+        let over = max(hit.hover, star_hit.hover) > 0.5 and not isBusy
+        let on = if(rank >= 0, isSelected, over) or dragging
+        prop pop = 0 ~gum
+        prop lit = 0 ~settle
+        follow lit = if(on, 1, 0)
+        size: FAV_TILE_WIDTH, FAV_TILE_HEIGHT
+        group { move: offsetX, offsetY
+            Pop(pop, centerX, centerY) {
+                box { from: 0, 0; size: FAV_TILE_WIDTH, FAV_TILE_HEIGHT; corner: RADIUS_CARD; color: hover; opacity: lit * ALPHA_FULL }
+            }
+            image a.icon { at: centerX - FAV_TILE_IMAGE / 2, FAV_TILE_PAD; size: FAV_TILE_IMAGE, FAV_TILE_IMAGE }
+            // pleamar-lint: allow repeated-sequence -- tile of a favourite, time of a notification and state of a screen: three layouts
+            Meta(a.name, x: centerX, y: FAV_TILE_NAME_Y, ax: ALPHA_MID, ay: ALPHA_MID, w: FAV_TILE_WIDTH - 2 * FAV_TILE_PAD)
+            Glyph(Icons.star, sz: ICON_MEDIUM, tone: green, x: FAV_TILE_WIDTH - FAV_TILE_STAR, y: FAV_TILE_STAR, ax: ALPHA_MID, ay: ALPHA_MID,
+                  fade: if(dragging, 0, lit * ALPHA_FULL))
+        }
+        zone box hit { from: 0, 0; size: FAV_TILE_WIDTH, FAV_TILE_HEIGHT; corner: RADIUS_CARD; cursor: if(dragging, grabbing, pointer); label: "{a.name}" }
+        zone box star_hit { from: FAV_TILE_WIDTH - FAV_TILE_STAR - FAV_TILE_STAR_HIT / 2, FAV_TILE_STAR - FAV_TILE_STAR_HIT / 2; size: FAV_TILE_STAR_HIT, FAV_TILE_STAR_HIT
+                            corner: RADIUS_CTL; cursor: pointer; label: "Favorite {a.name}"; active: not dragging }
+        on change on while on { impulse pop POP_KICK }
+        on enter hit while rank >= 0 and not isBusy { emit point(rank) }
+        on enter star_hit while rank >= 0 and not isBusy { emit point(rank) }
+        on leave hit while rank >= 0 and not isBusy and star_hit.hover < 0.5 { emit point(-1 - rank) }       // toward the star: the slot stays picked
+        on leave star_hit while rank >= 0 and not isBusy and hit.hover < 0.5 { emit point(-1 - rank) }
+        on press star_hit { emit on_star(a.n) }
+        on press hit { pressX: local.x ~0ms; pressY: local.y ~0ms }
+        on drag hit while not dragging and abs(drag.dx) + abs(drag.dy) > FAV_TILE_DRAG { held: 1 ~0ms; emit grab(a.n); emit aim(target) }
+        on drag hit while dragging { offsetX: drag.dx ~0ms; offsetY: drag.dy ~0ms }
+        on change target while dragging { emit aim(target) }
+        on release hit while not dragging { emit on_open(a.n) }                                   // before the next one, which resets held to 0
+        on release hit while dragging { emit put(target); held: 0 ~0ms; offsetX: 0 ~settle; offsetY: 0 ~settle }
+        on confirm while isSelected { emit on_open(a.n) }
+    }
+}

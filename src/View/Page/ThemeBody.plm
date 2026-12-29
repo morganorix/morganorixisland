@@ -1,0 +1,68 @@
+// Content of the Theme page, made while the menu is open (Theme.plm).
+part PageThemeBody {
+        let PREVIEW_DECK = PREVIEW_TOP_Y + pv_top.height + GAP          // top of the Deck: measured top block, then its gap
+        // Made: the frame leaves. Then arrived on screen (slide and fade over): the logic starts the arrival of the images.
+        let PAGE_ARRIVED = 0.99                  // `view.theme.shown` from which the slide and fade are over
+        every 50ms while not isThemeBuilt and pageLive { isThemeBuilt = true }
+        every 50ms while not isThemeBodyShown and open and isPanelFull and view == theme and view.theme.shown > PAGE_ARRIVED { isThemeBodyShown = true; emit themeBodyShown }
+        on change pg_theme.height { pageThemeHeight = pg_theme.height }   // read by menu.plm (contentHeight)
+        column pg_theme { at: PAGE_X, PAGE_Y
+            group { move: THEME_X, 0
+                group { move: (THEME_WIDTH - pillWidth) / 2 - PAD, 0 - PAGE_Y   // follows the panel width (bubble on opening), centered
+                    Preview(theme_shot, hasThemePreview, rgb(themePreviewBackgroundRed, themePreviewBackgroundGreen, themePreviewBackgroundBlue), rgb(themePreviewCardRed, themePreviewCardGreen, themePreviewCardBlue), rgb(themePreviewInkRed, themePreviewInkGreen, themePreviewInkBlue), rgb(themePreviewGreenRed, themePreviewGreenGreen, themePreviewGreenBlue), prev: theme_shot_prev, hasPrevious: hasThemePrevious, tiles: themeTiles, w: pillWidth, h: PREVIEW_DECK, panel: background, isWaiting: isThemeLookWaiting)
+                }
+                Page("WALLPAPER", navigateBack, w: THEME_INNER_WIDTH) {
+                    column pv_top { gap: GAP   // what is above the Deck: its height sets that of the preview
+                        row { gap: SPACE_SMALL; align: center
+                            Glyph(Icons.image, sz: ICON_SMALL, tone: ink)
+                            Body(themeFileName, tone: ink)
+                        }
+                        group { size: THEME_INNER_WIDTH, PREVIEW_REST   // bottom of the preview; the toggle lives there (in Page, otherwise its scroll takes the click)
+                            group { move: SEG_X, SEG_Y
+                                Segmented(themeMode, isThemeDark, Icons.night, "DARK", Icons.sun, "LIGHT")
+                            }
+                        }
+                        Rule(level: themeProgress, isLive: isThemeProgressOn)
+                        Small(themeProgressLabel)
+                        group { move: SWATCH_X, 0
+                            SwatchBar() {
+                                for s in themeSwatches { Swatch(rgb(s.r, s.g, s.b), s.on, s.isEnabled, themeVariant, s.index, name: s.name, hex: s.hex) }
+                            }
+                        }
+                    }
+                    Deck() {
+                        start { Button("CANCEL", themeCancel, tone: mix(card2, red, 0.5), isEnabled: canThemeApply) }
+                        end { Button("APPLY", themeApply, tone: green, isEnabled: canThemeApply) }
+                    }
+                    Rule()
+                    group { move: (THEME_INNER_WIDTH - 2 * TAB_WIDTH) / 2, 0
+                        row { gap: 0
+                            Tab(Icons.globe, "WALLHAVEN", not isThemeLocal, themeWall)
+                            Tab(Icons.folder, "MY IMAGES", isThemeLocal, themeLocal)
+                        }
+                    }
+                    group { move: GRID_X, 0
+                        Toolbar(w: GRID_WIDTH) {
+                            SearchBox() {
+                                input themeTyped { at: THEME_INPUT_X, (CTL_HEIGHT - FONT_SIZE_INPUT) / 2; width: THEME_SEARCH_WIDTH - THEME_INPUT_X - THEME_FIELD_PAD; size: FONT_SIZE_INPUT; color: ink; family: Theme.font; placeholder: "Search"; selection: ring; label: "Search" }
+                            }
+                            Button("TOP OF THE MONTH", themeSort, tone: if(isThemeSort0, green, card2), arg: 0)
+                            Button("LATEST", themeSort, tone: if(isThemeSort1, green, card2), arg: 1)
+                            Button("RANDOM", themeSort, tone: if(isThemeSort2, green, card2), arg: 2)
+                            after {
+                                IconButton(Icons.back, themePrevious, isEnabled: themePage > 1)
+                                Small(themePageLabel)
+                                IconButton(Icons.chevron, themeNext, isEnabled: themePage < themeLastPage)
+                            }
+                        }
+                    }
+                    group { move: GRID_X, 0; size: GRID_WIDTH, GRID_HEIGHT
+                        ThumbSkeletons((isThemeListWaiting or isThemeWaiting) and isThemeKept, CELL_WIDTH, CELL_HEIGHT, themeShown)   // under the images
+                        grid { columns: 8; width: GRID_WIDTH; gap: CELL_GAP; row: CELL_HEIGHT   // pleamar-lint: allow literal-outside-let -- number of columns (THEME_COLUMNS: the engine only reads a number here)
+                            for image in themeImages { Thumb(image.thumb, themePick, CELL_WIDTH, CELL_HEIGHT, image.index, isOn: image.on, res: image.res, load: image.load, isShown: image.index < themeShown, isArriving: (isThemeWaiting or isThemePaging) and image.index >= themeSettled) }
+                        }
+                    }
+                }
+            }
+        }
+}

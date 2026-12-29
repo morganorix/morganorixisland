@@ -1,0 +1,11 @@
+# pleamar lock screen: same checks as "login", without the 2 s delay after a wrong password.
+# The lockout after too many failures (pam_faillock) stays, with the counter shared by the whole system.
+# Optional: without this file the engine uses the "login" service.
+# Install it by hand only (as root, to /etc/pam.d/pleamar): a wrong file can prevent unlocking.
+auth       required                    pam_shells.so
+auth       requisite                   pam_nologin.so
+auth       required                    pam_faillock.so      preauth nodelay
+auth       [success=1 default=bad]     pam_unix.so          try_first_pass nodelay
+auth       [default=die]               pam_faillock.so      authfail nodelay
+auth       required                    pam_faillock.so      authsucc
+account    include                     login

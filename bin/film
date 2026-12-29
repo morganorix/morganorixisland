@@ -1,0 +1,470 @@
+#!/bin/sh
+# Editing of the waiting video of the menu: cut, frame, filter, size, sound. Reads $VDIR/capture.mp4 (the one
+# of bin/capture, never written) and renders the edit aside, in $VDIR/capture-edit.mp4 (`capture save-edit`
+# and `capture copy-edit` then take it).
+# Usage: film info                        → "WIDTH HEIGHT DURATION SOUND" (seconds with a point; SOUND 0 or 1)
+#        film strip                       → writes $VDIR/strip.png (12 thumbnails of 320x180), prints its path
+#        film render START END FRAME FILTER SOUND SIZE MUSIC
+#                                         → writes $VDIR/capture-edit.mp4; prints "progress N" lines (0 to 100)
+#                                           and, on failure, "error TEXT"
+#   START, END: seconds; 0 <= START < END <= duration (0.1 s of tolerance)
+#   FRAME: X,Y,W,H in pixels of the image, 128x128 at least, or empty = whole image
+#   FILTER: CONTRAST,SATURATION,BLUE,RED (BLUE and RED may be negative); 1,1,0,0 = none
+#   SOUND: 1 kept, 0 removed. SIZE: 0 = original, else 1080, 720, 540 or 480 = output height, below the frame's
+#   MUSIC: path of a sound file, or empty. It starts with the cut film, loops if too short and fades out over the
+#   last second. Film sound kept: mixed (music at 60 %, limiter); removed or absent: music alone, at 100 %.
+#        film listen FILE POSITION VOLUME → plays FILE (looped) from POSITION seconds, VOLUME 0 to 1; becomes
+#                                           ffmpeg (killing it stops the sound)
+#        film pick TITLE                  → window to choose a sound file; prints its path then its duration
+#                                           (seconds); exit 4 = cancelled (bin/lib/portal-picker.py)
+# Exit codes: 0 done, 1 failure, 2 invalid argument, 3 missing tool, 5 a render is already running.
+set -u
+export LC_ALL=C    # decimal point in awk and printf
+VDIR="${XDG_CACHE_HOME:-$HOME/.cache}/pleamar-menu/capture"
+VIDEO="$VDIR/capture.mp4"
+EDIT="$VDIR/capture-edit.mp4"
+STRIP="$VDIR/strip.png"
+PART="$VDIR/edit.part.mp4"      # the running render
+SRC="$VDIR/edit.src.mp4"        # hard link to the video being rendered: tells if it was replaced or removed
+IN=$VIDEO                       # the file read
+PIDF="$VDIR/edit.pid"
+PROG="$VDIR/edit.progress"
+ERR="$VDIR/edit.err"
+DEVICE="${FILM_VAAPI_DEVICE:-/dev/dri/renderD128}"
+THREADS=2
+POLL_S=0.2                      # s: between two readings of the progress
+SEEK_SHARE=0.6                  # strip by seeks if they decode at most this share of the film
+SEEK_MIN_S=11                   # s: a shorter film is read whole, its key frames not even looked for
+CELL='scale=320:180:force_original_aspect_ratio=decrease,pad=320:180:-1:-1'    # a thumbnail of the strip
+MIN_SIDE=128                    # px: smallest frame
+TOLERANCE=0.1                   # s: END may exceed the duration by this much
+ONE_FRAME=0.017                 # s: an END this close to the duration cuts nothing
+SEEK_MARGIN=0.0001              # s: the seek stays just before the wanted frame
+MIN_RATE=150000                 # bit/s: lowest target of the encoders
+AUDIO_RATE=160k                 # sound encoded again (cut film or music)
+MIX_RATE=48000                  # Hz: sampling rate of the mix
+MUSIC_VOLUME=0.6                # music under the sound of the film
+LIMIT=0.89                      # peak of the mix (about -1 dB)
+FADE_S=1                        # s: fade out of the music (half of a film shorter than twice that)
+
+# Exits 3 unless every tool exists.
+need() {
+    for t in "$@"; do
+        command -v "$t" >/dev/null || { said "$t absent"; echo "film : $t absent" >&2; exit 3; }
+    done
+}
+
+# Says why a render is refused, on the output the menu reads.
+RENDERING=''
+said() { [ -z "$RENDERING" ] || echo "error $1"; }
+
+# Refuses an argument (exit 2).
+bad() { said "$1"; echo "film : argument invalide : $1" >&2; exit 2; }
+
+# Reports a failure on both outputs (exit 1).
+fail() { echo "error $1"; echo "film : $1" >&2; exit 1; }
+
+# True if the awk condition holds.
+is() { awk "BEGIN { exit !($1) }"; }
+
+# Result of an awk expression, with six decimals.
+calc() { awk "BEGIN { printf \"%.6f\", $1 }"; }
+
+# Decimal number with a point, without sign.
+num() { case "$1" in ''|*[!0-9.]*|.*|*.|*.*.*) return 1 ;; esac; }
+
+# The same, possibly negative.
+signed() { num "${1#-}"; }
+
+# Integers >= 0, no leading zero, 5 digits at most.
+ints() {
+    for v; do
+        case "$v" in ''|*[!0-9]*|0?*|??????*) return 1 ;; esac
+    done
+}
+
+# The waiting video → W, H, DUR, SOUND, RANGE (colour), RATE (bit/s of the image), FIRST (start time), VDUR
+# (duration of the image). A single ffprobe: each call costs a quarter of a second.
+source_info() {
+    [ -f "$IN" ] || fail "aucune vidéo en attente"
+    need ffprobe awk
+    out=$(ffprobe -v error -show_entries stream=codec_type,width,height,color_range,bit_rate,duration:format=duration,start_time \
+        -of flat "$IN" 2>/dev/null | awk -F= '
+        { gsub(/"/, "", $2); n = split($1, key, "."); name = key[n]; i = key[n - 1] }
+        key[1] == "format" { format[name] = $2; next }
+        name == "codec_type" && $2 == "audio" { sound = 1 }
+        name == "codec_type" && $2 == "video" && image == "" { image = i }
+        { stream[i, name] = $2 }
+        # "-" stands for a missing value
+        function known(v) { return v == "" || v == "N/A" ? "-" : v }
+        END { print known(stream[image, "width"]), known(stream[image, "height"]), known(format["duration"]),
+            sound + 0, known(stream[image, "color_range"]), known(stream[image, "bit_rate"]),
+            known(format["start_time"]), known(stream[image, "duration"]) }')
+    read -r W H DUR SOUND RANGE RATE FIRST VDUR <<EOF
+$out
+EOF
+    ints "$W" "$H" && num "$DUR" || fail "vidéo illisible"
+}
+
+# Stops the running ffmpeg and removes what it was writing.
+stopped() {
+    trap '' INT TERM HUP
+    if [ -n "$PID" ]; then kill "$PID" 2>/dev/null; wait "$PID" 2>/dev/null; fi
+    rm -f "$OUT" "$PIDF" "$PROG" "$ERR"
+    exit 1
+}
+
+# Prints "progress N" when the render has advanced (100 is only said once the file is in place).
+progress() {
+    [ -n "$LENGTH" ] && [ -f "$PROG" ] || return 0
+    n=$(awk -F= -v len="$LENGTH" '$1 == "out_time_us" && $2 ~ /^[0-9]+$/ { us = $2 }
+        END { n = int(us / len / 10000); print (n > 99 ? 99 : n) }' "$PROG")
+    [ "$n" -le "$SAID" ] || { SAID=$n; echo "progress $n"; }
+}
+
+# ffmpeg OPTIONS… into $OUT, in the background (a signal stops it); its status. The lock is not passed on.
+run() {
+    rm -f "$OUT" "$PROG"
+    # the process notes its own pid then becomes ffmpeg
+    sh -c 'echo $$ > "$1"; shift; exec nice -n 19 ffmpeg "$@"' sh "$PIDF" \
+        -v error -nostdin -y -nostats -progress "$PROG" -filter_threads "$THREADS" "$@" "$OUT" \
+        </dev/null >/dev/null 2>"$ERR" 9>&- &
+    PID=$!
+    while kill -0 "$PID" 2>/dev/null; do
+        progress
+        sleep "$POLL_S" 9>&- &
+        wait $!
+    done
+    wait "$PID"
+    status=$?
+    PID=
+    return "$status"
+}
+
+# reap PIDFILE FILE: kills the ffmpeg noted in PIDFILE, only if the pid is still ours (it writes FILE), and
+# waits for its end.
+reap() {
+    [ -f "$1" ] || return 0
+    p=$(cat "$1")
+    case "$p" in ''|*[!0-9]*) return 0 ;; esac
+    tr '\0' '\n' 2>/dev/null < "/proc/$p/cmdline" | grep -qxF -- "$2" || return 0
+    kill -KILL "$p" 2>/dev/null
+    # a killed process has no command line left
+    while tr '\0' '\n' 2>/dev/null < "/proc/$p/cmdline" | grep -qxF -- "$2"; do
+        sleep "$POLL_S"
+    done
+}
+
+# Stops the ffmpeg of a render whose script was killed, removes its files.
+sweep() {
+    reap "$PIDF" "$PART"
+    rm -f "$PART" "$SRC" "$PIDF" "$PROG" "$ERR"
+}
+
+# The same for the strips: those whose script (its pid is in the file names) is gone.
+sweep_strips() {
+    for f in "$VDIR"/strip.*.*; do
+        n=${f#"$VDIR/strip."}
+        n=${n%%.*}
+        case "$n" in ''|*[!0-9]*) continue ;; esac
+        ! tr '\0' '\n' 2>/dev/null < "/proc/$n/cmdline" | grep -qxF strip || continue
+        reap "$VDIR/strip.$n.pid" "$VDIR/strip.$n.png"
+        rm -f "$VDIR/strip.$n.png" "$VDIR/strip.$n.pid" "$VDIR/strip.$n.progress" "$VDIR/strip.$n.err"
+    done
+}
+
+# "WIDTH HEIGHT DURATION SOUND" of the waiting video.
+info() {
+    source_info
+    echo "$W $H $DUR $SOUND"
+}
+
+# packet_times FILE → "TIME FLAGS" of each image packet, TIME from the start of the film.
+packet_times() {
+    first=$FIRST
+    num "$first" || first=0
+    nice -n 19 ffprobe -v error -select_streams v:0 -show_entries packet=pts_time,flags -of csv=p=0 "$1" 2>/dev/null \
+        | awk -F, -v first="$first" '$1 != "" && $1 != "N/A" { printf "%.6f %s\n", $1 - first, $2 }'
+}
+
+# Times to seek for the 12 thumbnails: the frame on screen at (k + 0.5) * DUR / 12, the one the fps filter of
+# strip_whole keeps. Prints nothing when the seeks would decode more than SEEK_SHARE of the film (key frames
+# too far apart, short film): strip_whole is then faster. A film under SEEK_MIN_S is not even looked at:
+# measured with a key frame every 2 s, its seeks would decode too much.
+seek_times() {
+    is "$DUR < $SEEK_MIN_S" && return 0
+    packet_times "$VIDEO" | awk -v dur="$DUR" -v margin="$SEEK_MARGIN" -v share="$SEEK_SHARE" '
+        {
+            t = $1
+            if ($2 ~ /K/) key[++keys] = t
+            for (k = 0; k < 12; k++) if (t < (k + 0.5) * dur / 12 && (!(k in best) || t > best[k])) best[k] = t
+        }
+        END {
+            for (k = 0; k < 12; k++) {
+                if (!(k in best)) exit
+                from = 0
+                for (i = 1; i <= keys; i++) if (key[i] <= best[k] && key[i] > from) from = key[i]
+                decoded += best[k] - from
+                s = best[k] - margin
+                times = times sprintf("%.6f ", (s > 0 ? s : 0))
+            }
+            if (decoded <= share * dur) print times
+        }'
+}
+
+# The thumbnails by seeks: one input per thumbnail, only its first frame: strip_seeks TIME…
+# One decoding thread per input, as there are 12 inputs.
+strip_seeks() {
+    graph='' labels='' i=0
+    for s; do
+        set -- "$@" -threads 1 -ss "$s" -i "$VIDEO"
+        graph="${graph}[${i}:v]trim=end_frame=1,setpts=0,${CELL}[v${i}];"
+        labels="${labels}[v$i]"
+        i=$((i + 1))
+    done
+    shift "$i"
+    run -filter_complex_threads "$THREADS" "$@" -filter_complex "${graph}${labels}hstack=inputs=$i" \
+        -frames:v 1 -threads "$THREADS" -f image2 -update 1
+}
+
+# The thumbnails from the whole film. Cloned last frame: a film shorter than 12 images still fills the strip.
+strip_whole() {
+    run -threads "$THREADS" -i "$VIDEO" -an -vf "tpad=stop_mode=clone:stop_duration=$DUR,fps=12/$DUR,$CELL,tile=12x1" \
+        -frames:v 1 -threads "$THREADS" -f image2 -update 1
+}
+
+# Strip of 12 thumbnails over the whole duration, whole image (margins if the ratios differ).
+strip() {
+    sweep_strips
+    source_info
+    need ffmpeg
+    umask 077
+    OUT="$VDIR/strip.$$.png" PIDF="$VDIR/strip.$$.pid" PROG="$VDIR/strip.$$.progress" ERR="$VDIR/strip.$$.err"
+    PID='' LENGTH=''
+    trap stopped INT TERM HUP
+    times=$(seek_times)
+    # seeks that fail leave the whole film to read
+    # shellcheck disable=SC2086 # one argument per time
+    { [ -n "$times" ] && strip_seeks $times && [ -s "$OUT" ]; } || strip_whole
+    status=$?
+    if [ "$status" = 0 ] && [ -s "$OUT" ] && mv -f "$OUT" "$STRIP"; then
+        rm -f "$PIDF" "$PROG" "$ERR"
+        echo "$STRIP"
+    else
+        tail -n 3 "$ERR" >&2
+        rm -f "$OUT" "$PIDF" "$PROG" "$ERR"
+        exit 1
+    fi
+}
+
+# Adds a video filter to the chain VF.
+add() { VF="${VF:+$VF,}$1"; }
+
+# True if the file has a sound track.
+has_sound() {
+    [ -f "$1" ] && ffprobe -v error -select_streams a -show_entries stream=codec_type -of csv=p=0 -i "file:$1" \
+        2>/dev/null | grep -q audio
+}
+
+# The sound of the edit with music, as a filter graph ending in [a]: mix_graph MUSICINPUT. It lasts as long as
+# the image (ILEN).
+mix_graph() {
+    fade=$(calc "$ILEN < 2 * $FADE_S ? $ILEN / 2 : $FADE_S")
+    # pan and not the automatic upmix, which takes 3 dB off a mono sound
+    common="aresample=$MIX_RATE,aformat=channel_layouts=mono|stereo,pan=stereo|FL=FC+FL|FR=FC+FR"
+    music="[$1:a:0]$common,apad=whole_dur=$ILEN,atrim=end=$ILEN,afade=t=out:st=$(calc "$ILEN - $fade"):d=$fade"
+    if [ "$SND" = 0 ] || [ "$SOUND" = 0 ]; then
+        echo "${music}[a]"
+    else
+        echo "$music,volume=${MUSIC_VOLUME}[music];[0:a:0]aresample=async=1:first_pts=0,$common,apad=whole_dur=$ILEN,atrim=end=${ILEN}[film];[film][music]amix=inputs=2:normalize=0,alimiter=limit=$LIMIT:level=0[a]"
+    fi
+}
+
+# Adds the sound options and the inputs (film, image from SEEK if VIN is 1, music) in front of the output
+# options, then runs ffmpeg: assemble OPTIONS…
+assemble() {
+    if [ -n "$MUSIC" ]; then
+        set -- "$@" -filter_complex "$(mix_graph $((VIN + 1)))" -map "[a]" -c:a aac -b:a "$AUDIO_RATE"
+        set -- -stream_loop -1 -t "$ILEN" -i "file:$MUSIC" "$@"
+    elif [ "$SND" = 0 ]; then set -- "$@" -an
+    elif [ -z "$CUT" ] || [ "$SOUND" = 0 ]; then set -- "$@" -map "0:a?" -c:a copy
+    else
+        set -- "$@" -map "0:a?" -af "aresample=async=1:first_pts=0,apad=whole_dur=$ILEN,atrim=end=$ILEN" \
+            -c:a aac -b:a "$AUDIO_RATE"
+    fi
+    # inputs: the sound from START; if the start is cut, the image from the frame on screen at START
+    if [ "$VIN" = 1 ]; then
+        set -- -threads "$THREADS" -ss "$SEEK" ${TO:+-to "$TO"} -i "$IN" "$@"
+    fi
+    set -- -threads "$THREADS" ${SS:+-ss "$SS"} ${TO:+-to "$TO"} -i "$IN" "$@"
+    [ -z "$VAAPI_DEVICE" ] || set -- -init_hw_device "vaapi=gpu:$VAAPI_DEVICE" -filter_hw_device gpu "$@"
+    run "$@"
+}
+
+# Encodes with the given encoder options, from the inputs and filters of render: encode FILTERS OPTIONS…
+encode() {
+    chain=$1
+    shift
+    set -- -map "$VIN:v:0" -vf "$chain" -fps_mode passthrough -enc_time_base:v demux -bf 0 "$@" \
+        -threads "$THREADS"
+    # the last image stops at the end of the cut, however long it stayed on screen in the source
+    [ -z "$CUT" ] || set -- "$@" -bsf:v "setts=duration='if(gt((PTS+DURATION)*TB,$LENGTH),$LENGTH/TB-PTS,DURATION)'"
+    assemble "$@"
+}
+
+# true if a frame of $1 x $2 px is large enough
+big_enough() { [ "$1" -ge "$MIN_SIDE" ] && [ "$2" -ge "$MIN_SIDE" ]; }
+
+# render START END FRAME FILTER SOUND SIZE MUSIC: what does not depend on the video is checked before anything is
+# written; times, frame and size against the video are checked on the reserved copy, before rendering.
+render() {
+    start=$1 end=$2 frame=$3 filter=$4 SND=$5 size=$6 MUSIC=$7
+    need ffmpeg ffprobe flock awk nice
+    num "$start" || bad "début : $start"
+    num "$end" || bad "fin : $end"
+    is "$start < $end" || bad "début après la fin"
+    case "$SND" in 0|1) ;; *) bad "son : $SND" ;; esac
+    case "$size" in 0|1080|720|540|480) ;; *) bad "taille : $size" ;; esac
+    [ -z "$MUSIC" ] || has_sound "$MUSIC" || bad "musique absente ou sans son : $MUSIC"
+    case "$filter" in *,|*"
+"*) bad "filtre : $filter" ;; esac
+    set -f; IFS=,; set -- $filter; unset IFS; set +f
+    [ $# = 4 ] && num "$1" && num "$2" && signed "$3" && signed "$4" || bad "filtre : $filter"
+    contrast=$1 saturation=$2 blue=$3 red=$4
+    if [ -n "$frame" ]; then
+        case "$frame" in *,) bad "cadre : $frame" ;; esac
+        set -f; IFS=,; set -- $frame; unset IFS; set +f
+        [ $# = 4 ] && ints "$@" || bad "cadre : $frame"
+        x=$1 y=$2 cw=$3 ch=$4
+        big_enough "$cw" "$ch" || bad "cadre trop petit"   # before any write
+    fi
+    umask 077
+    mkdir -p "$VDIR" || fail "dossier de travail impossible à créer"
+    exec 9>"$VDIR/edit.lock"
+    flock -n 9 || { said "un rendu est déjà en cours"; echo "film : un rendu est déjà en cours" >&2; exit 5; }
+    sweep
+    [ -f "$VIDEO" ] || fail "aucune vidéo en attente"
+    # the whole render reads the link, even if the waiting video changes meanwhile
+    IN=$SRC
+    OUT=$PART PID=''
+    trap 'rm -f "$SRC"' EXIT
+    # before the link exists: a signal must not leave it
+    trap stopped INT TERM HUP
+    ln -f "$VIDEO" "$SRC" || fail "vidéo impossible à réserver"
+    source_info
+    is "$end <= $DUR + $TOLERANCE" || bad "fin après la durée : $end"
+    is "$start < $DUR" || bad "début après la durée : $start"
+    # no frame: the whole image, its size known only now (no minimum: nothing is cropped)
+    [ -n "$frame" ] || { x=0 y=0 cw=$W ch=$H; }
+    [ $((x + cw)) -le "$W" ] && [ $((y + ch)) -le "$H" ] \
+        || bad "cadre hors de l'image"
+    [ "$size" = 0 ] || [ "$size" -lt "$ch" ] || bad "taille pas plus petite que le cadre"
+
+    SAID=0
+    LENGTH=$(calc "($end < $DUR ? $end : $DUR) - $start")
+    # length of the image: the sound of the film may run longer
+    num "$VDUR" || VDUR=$DUR
+    ILEN=$(calc "($end < $VDUR ? $end : $VDUR) - $start")
+    is "$ILEN > 0" || ILEN=$LENGTH
+    echo "progress 0"
+
+    CUT='' SS='' TO='' VIN=0 SEEK='' VAAPI_DEVICE=''
+    is "$end < $DUR - $ONE_FRAME" && CUT=1 TO=$(calc "$end - 2 * $SEEK_MARGIN")
+    is "$start > 0" && CUT=1 SS=$start
+    plain=1 shade=''
+    [ -z "$CUT" ] && [ "$size" = 0 ] && [ "$x,$y,$cw,$ch" = "0,0,$W,$H" ] || plain=
+    is "$contrast == 1 && $saturation == 1 && $blue == 0 && $red == 0" || { plain=; shade=1; }
+
+    if [ -n "$plain" ]; then
+        assemble -map 0:v:0 -c:v copy
+        status=$?
+    else
+        VF=
+        if [ -n "$SS" ]; then
+            # time of the frame on screen at START (the recording has an irregular rate)
+            SEEK=$(packet_times "$IN" | awk -v at="$start" -v margin="$SEEK_MARGIN" '
+                { t = $1; if (t <= at + margin && t > best) best = t }
+                END { s = best - margin; printf "%.6f", (s > 0 ? s : 0) }')
+            VIN=1
+            add "setpts='max(PTS-$(calc "$start - $SEEK")/TB,0)'"
+        fi
+        [ "$RANGE" != pc ] || add "scale=in_range=pc:out_range=tv"
+        add "format=yuv420p"
+        ow=$((cw - cw % 2)) oh=$((ch - ch % 2))
+        [ "$x,$y,$ow,$oh" = "0,0,$W,$H" ] || add "crop=$ow:$oh:$x:$y:exact=1"
+        # same formula as the preview shader, on limited range YUV
+        [ -z "$shade" ] || add "lutyuv=y='clip((val-125.5)*$contrast+125.5,16,235)':u='clip((val-128)*$saturation+($blue)*224+128,16,240)':v='clip((val-128)*$saturation+($red)*224+128,16,240)'"
+        if [ "$size" != 0 ]; then
+            add "scale=-2:$size"
+            ow=$((ow * size / oh)) oh=$size
+        fi
+        # target: the rate of the source, reduced with the area, so that the film does not grow
+        rate=$RATE
+        num "$rate" || rate=$(calc "$(wc -c < "$IN") * 8 / $DUR")
+        target=$(awk -v r="$rate" -v a="$((ow * oh))" -v b="$((W * H))" -v min="$MIN_RATE" 'BEGIN {
+            q = a / b; t = r * (q < 1 ? q ^ 0.75 : 1); printf "%d", (t > min ? t : min) }')
+        status=1
+        if [ -e "$DEVICE" ]; then
+            VAAPI_DEVICE=$DEVICE
+            encode "$VF,format=nv12,hwupload" -c:v h264_vaapi -rc_mode VBR -b:v "$target" \
+                -maxrate $((target * 3 / 2)) -bufsize $((target * 2))
+            status=$?
+        fi
+        if [ "$status" != 0 ]; then
+            VAAPI_DEVICE=
+            encode "$VF" -c:v libx264 -preset veryfast -crf 23 -maxrate "$target" -bufsize $((target * 2))
+            status=$?
+        fi
+    fi
+
+    # dropped, saved or replaced during the render: the result belongs to a video that is gone
+    if [ "$status" = 0 ] && ! [ "$VIDEO" -ef "$SRC" ]; then
+        rm -f "$PART" "$PIDF" "$PROG" "$ERR"
+        fail "la vidéo a changé pendant le rendu"
+    fi
+    if [ "$status" = 0 ] && [ -s "$PART" ] && mv -f "$PART" "$EDIT"; then
+        rm -f "$PIDF" "$PROG" "$ERR"
+        echo "progress 100"
+    else
+        msg=$(tail -n 1 "$ERR" 2>/dev/null)
+        rm -f "$PART" "$PIDF" "$PROG" "$ERR"
+        fail "${msg:-ffmpeg a échoué}"
+    fi
+}
+
+# Plays a sound file, looped, from POSITION seconds: the script becomes ffmpeg.
+listen() {
+    need ffmpeg ffprobe awk
+    num "$2" || bad "position : $2"
+    num "$3" && is "$3 <= 1" || bad "volume : $3"
+    has_sound "$1" || bad "fichier absent ou sans son : $1"
+    exec ffmpeg -v error -nostdin -ss "$2" -stream_loop -1 -i "file:$1" -vn -af "volume=$3" \
+        -name Pleamar -f pulse default
+}
+
+# Window to choose a sound file: prints its path then its duration.
+pick() {
+    need python3 ffprobe
+    # Floating at the center, as in bin/vpn: Hyprland would tile it. The rule only matches this title.
+    # the title is a regex inside a Lua long string: escaped, and with a closing bracket it cannot contain
+    title=$(printf '%s' "$1" | sed 's/[][\.^$*+?(){}|]/\\&/g')
+    level=''
+    while case "^$title\$]" in *"]$level]"*) true ;; *) false ;; esac; do level="$level="; done
+    hyprctl eval "hl.window_rule({ name = 'pleamar-film-music', match = { title = [${level}[^$title\$]${level}] }, float = true, center = true, size = '900 600' })" >/dev/null 2>&1 || true
+    file=$(python3 "${0%/*}/lib/portal-picker.py" audio "" "$1") || exit $?
+    case "$file" in *"
+"*) bad "nom de fichier sur plusieurs lignes" ;; esac
+    has_sound "$file" || bad "fichier sans son : $file"
+    duration=$(ffprobe -v error -show_entries format=duration -of csv=p=0 -i "file:$file" 2>/dev/null)
+    num "$duration" || bad "durée illisible : $file"
+    printf '%s\n%s\n' "$file" "$duration"
+}
+
+case "${1:-}" in
+    info) [ $# = 1 ] || exit 2; info ;;
+    strip) [ $# = 1 ] || exit 2; strip ;;
+    render) RENDERING=1; [ $# = 8 ] || bad "render attend 7 arguments"; shift; render "$@" ;;
+    listen) [ $# = 4 ] || bad "listen attend 3 arguments"; shift; listen "$@" ;;
+    pick) [ $# = 2 ] || bad "pick attend un titre"; pick "$2" ;;
+    *) echo "film : info, strip, render, listen ou pick" >&2; exit 2 ;;
+esac

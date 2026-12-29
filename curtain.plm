@@ -1,0 +1,25 @@
+language 0.17
+// Loading curtain: a program apart, shown by bin/curtain while the lock screen loads, at the start of the
+// session only. An ordinary surface over everything: the first image of the lock covers it. Logic: curtain.luau.
+
+import "src/View/Theme/Tokens.plm"
+import "src/View/Widget/Curtain.plm"
+
+scene Curtain {
+    permissions { services: "files" }
+
+    fact isCurtainReady = false          // the theme colors are there (curtain.luau)
+    // whatever the logic does, the curtain opens
+    on change time > 1 while not isCurtainReady { isCurtainReady = true }
+
+    surface curtain {
+        size: full, full
+        reserve: -1
+        level: overlay
+        keyboard: none
+        screens: all
+        open: isCurtainReady
+
+        LoadingCurtain(curtain.width, curtain.height)
+    }
+}

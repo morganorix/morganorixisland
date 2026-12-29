@@ -1,0 +1,51 @@
+part PageDevice {
+    //  Options of the element opened by its gear: a Bluetooth device (Bluetooth page), a
+    //  device or an application (Sound page). Each section exists only if it applies;
+    //  Bluetooth and Sound each publish its facts (menu.plm, "Page device"). A routing node (isRouteOn:
+    //  app, phone, app or call of a phone) has its "Envoyer vers" and its children
+    //  (Applications), each reopening this same page one level lower (routeDepth).
+    page device "Options" {
+        let DEV_OUT_LIST_HEIGHT = min(routeOuts.count, SELECT_ROWS) * OPT_HEIGHT   // = "Envoyer vers" Select unfolded
+        let DEV_IN_LIST_HEIGHT = min(routeMicrophones.count, SELECT_ROWS) * OPT_HEIGHT    // = microphone Select unfolded
+        let DEV_HALF_WIDTH = (PAGE_WIDTH - GAP) / 2                               // a list takes half (= Sound page)
+        let DEV_SEL_WIDTH = DEV_HALF_WIDTH - TEXT_X - CARD_EDGE                   // list: from the track to the edge of its half
+        let top = routeDepth <= 1                                        // opened from Sound or Bluetooth
+        column pg_device { at: PAGE_X, PAGE_Y
+            Page(deviceName, navigateBack) {
+                column { show: (hasDeviceOut and top) or isRouteOn; gap: GAP
+                    Section("Sound")
+                    group { show: isRouteOn; size: PAGE_WIDTH, ROW_HEIGHT + if(isDeviceOutOpen, DEV_OUT_LIST_HEIGHT, 0)
+                        FieldRow(Icons.volume, "", w: DEV_HALF_WIDTH) {
+                            Select(routeOutName, isDeviceOutOpen, deviceOutMenu, routeOuts.count, w: DEV_SEL_WIDTH) {
+                                for o in routeOuts { SelectItem(o.name, o.index == routeOutIndex, routeOut, o.index, w: DEV_SEL_WIDTH) }
+                            }
+                        }
+                    }
+                    LevelRow(deviceVolume, isDeviceOutMuted, deviceVolumeSet, deviceFlipMute, sliderGrab, isEnabled: isDeviceOutOk) { show: hasDeviceOut and top }
+                }
+                column { show: (hasDeviceIn and top and not isRouteCall) or hasRouteMicrophone; gap: GAP
+                    Section("Microphone")
+                    group { show: hasRouteMicrophone; size: PAGE_WIDTH, ROW_HEIGHT + if(isDeviceInOpen, DEV_IN_LIST_HEIGHT, 0)
+                        FieldRow(Icons.microphone, "", w: DEV_HALF_WIDTH) {
+                            Select(routeMicrophoneName, isDeviceInOpen, deviceInMenu, routeMicrophones.count, w: DEV_SEL_WIDTH) {
+                                for m in routeMicrophones { SelectItem(m.name, m.index == routeMicrophoneIndex, routeMicrophone, m.index, w: DEV_SEL_WIDTH) }
+                            }
+                        }
+                    }
+                    LevelRow(deviceMicrophone, isDeviceInMuted, deviceMicrophoneSet, deviceFlipMicrophone, sliderGrab, isEnabled: isDeviceListening and isDeviceInOk, isMicrophone: true) { show: hasDeviceIn and top }
+                }
+                column { show: routeKids.count > 0; gap: GAP
+                    Section("Applications")
+                    for k in routeKids {
+                        Row(Icons.phone, k.name, "", routeKid, navigateTo, navPoint, arg: k.index) { show: k.isCall }
+                        Row(Icons.apps, k.name, "", routeKid, navigateTo, navPoint, arg: k.index) { show: not k.isCall }
+                    }
+                }
+                column { show: isDeviceBluetooth and top; gap: GAP
+                    Section("Device")
+                    for d in deviceInfo { Pairs(d.keys, d.vals, d.rows) }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,25 @@
+#!/bin/sh
+# Loading curtain: shows curtain.plm while a command runs, then removes it; exits with the command's code.
+# Usage: curtain COMMAND [ARG…]          (start of the session: curtain bin/lock --wait)
+# The command gets PLEAMAR_LOCK_CURTAIN=1: the lock then waits for its photo before it shows.
+# A curtain that fails changes nothing for the command; left alone, it ends by itself after LIMIT_S.
+set -u
+
+DIE_PREFIX="curtain: "
+. "${0%/*}/lib/common.sh"
+root=$(cd "${0%/*}/.." && pwd) || die 1 "dossier du menu introuvable"
+[ $# -gt 0 ] || die 2 "usage : curtain COMMANDE [ARG…]"
+LIMIT_S=15
+
+find_engine
+share_data curtain 2>/dev/null
+(
+    cd "$root" || exit 1
+    export MIMALLOC_PURGE_DELAY=0
+    exec ${wrapper:+"$wrapper"} "$engine" --scene curtain.plm --no-hud --seconds "$LIMIT_S"
+) </dev/null >/dev/null 2>&1 &
+pid=$!
+trap 'kill "$pid" 2>/dev/null' EXIT
+trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM
+
+PLEAMAR_LOCK_CURTAIN=1 "$@"

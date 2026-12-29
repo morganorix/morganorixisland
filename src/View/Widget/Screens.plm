@@ -1,0 +1,193 @@
+// "Écrans" section of the Screen page: the plan of the screens (gridded frame, card of a screen) and the safety net
+// "Garder ces réglages ?". No scene state: the page passes the values.
+
+import "../Theme/Tokens.plm"
+import "../Theme/Icons.plm"
+import "../Theme/Type.plm"
+import "../Theme/Motion.plm"
+import "../Component/Surfaces.plm"
+import "../Component/Controls.plm"
+import "../Component/Waiting.plm"
+
+library ScreensUi {
+    let MODE_COL_GAP = 8                        // column of the modes (ActIcon buttons of CTL_HEIGHT), placed at the top right of the plan
+    let MODE_COL_PAD = 12                       // …margin on the right and at the top, inside the frame
+    let MODE_COL_Z = 3                          // …above the screen cards (z 0 to 2): the stretched button passes over them
+    let PLAN_HEIGHT = 151                            // height of the plan frame: the largest one that keeps the Screen page (2 screens, list of 5 rows open) within PAGE_MAX_HEIGHT without scrolling
+    let PLAN_PAD = 12
+    let PLAN_FACTOR_MAX = 0.06                       // plan pixels per logical pixel
+    let PLAN_STEP = 40
+    let SCR_WAIT_WIDTH = 1920 * PLAN_FACTOR_MAX      // awaited lone screen: the usual 1920 × 1080 one at full scale
+    let SCR_WAIT_HEIGHT = 1080 * PLAN_FACTOR_MAX
+    let PLAN_COLS = floor(PAGE_WIDTH / PLAN_STEP)
+    let PLAN_ROWS = floor(PLAN_HEIGHT / PLAN_STEP)
+    let PLAN_GRID_ALPHA = 0.35
+    let PLAN_COPY = 10
+    let SCR_ICON_OFFSET_Y = 16
+    let SCR_NAME_OFFSET_Y = 8
+    let SCR_SUB_OFFSET_Y = 24
+    let SCR_SOLO_OFFSET_Y = 8                         // screen of the PC, without resolution: icon and name move down by that much (centered in the card)
+    let SCR_STAR = 12
+    let SCR_SEEN = 0.01
+    let SCR_DRAG = 4                            // px before the card follows the mouse (like the favorites of home)
+    let SCR_SPOTS = 12                          // = max of screensSpots (menu.plm)
+    let SCR_FAR = 99999
+    let SCR_SNAP_RADIUS = 36                         // magnet radius, plan px
+    let SCR_STAR_HIT = 24                       // zone of the star of a card
+    let KEEP_HEIGHT = 64
+    let KEEP_ICON_X = 24
+    let KEEP_TEXT_X = 46
+    let KEEP_BUTTON_WIDTH = 96
+    let KEEP_SECONDS = 15                       // duration of the safety net (Service/ScreenSetup)
+
+    //  Frame of the plan `w` × PLAN_HEIGHT: sunk, gridded background; the screen cards are placed inside (slot).
+    //  `isWaiting`: the screens are not read yet, a grey frame stands for the lone screen (`SCR_WAIT_*`).
+    component ScreenPlan(w: number = PAGE_WIDTH, isWaiting: bool = false, isSeen: bool = true) {
+        size: w, PLAN_HEIGHT
+        box { from: 0, 0; size: w, PLAN_HEIGHT; corner: RADIUS_CARD; color: well }
+        repeat i in 1..PLAN_COLS { line { from: i * PLAN_STEP, 0; to: i * PLAN_STEP, PLAN_HEIGHT; width: 1; color: line; opacity: PLAN_GRID_ALPHA } }
+        repeat j in 1..PLAN_ROWS { line { from: 0, j * PLAN_STEP; to: w, j * PLAN_STEP; width: 1; color: line; opacity: PLAN_GRID_ALPHA } }
+        group { move: (w - SCR_WAIT_WIDTH) / 2, (PLAN_HEIGHT - SCR_WAIT_HEIGHT) / 2
+            WaitBar(SCR_WAIT_WIDTH, SCR_WAIT_HEIGHT, isWaiting, isLit: isSeen, corner: RADIUS_CARD, delay: WAIT_DELAY)
+        }
+        children
+    }
+
+    //  Dashed place `w × h` where a screen can snap (`lit`: the targeted place); `x, y`: its top left corner
+    //  inside the frame.
+    component ScreenSpot(x: number, y: number, w: number, h: number, lit: number = 0) {
+        size: 0, 0                              // takes no room in the frame: the place is set by `move`
+        group { move: x, y
+            DashedFrame(w, h, lit: lit)
+        }
+    }
+
+    //  Card of a screen on the plan: `s` = a row of the `screensList` model (x, y, w, h in logical pixels), `planFactor` the scale
+    //  and `ox, oy` the origin of the PC screen inside the frame (the page computes them). Icon, name, resolution; the chosen one
+    //  (`s.on`) is framed in green, the primary one carries the star, the off one is greyed, the one mirroring the PC stacks
+    //  behind it. Life cycle (Motion.Vanish, `isMiddle`, `shouldPop`): it blooms on arrival (`s.uid` changes), deflates
+    //  in place on leaving (`s.isLeaving`, kept Links.PART_MS by the logic) and can no longer be chosen; on hover its
+    //  background alone makes a bubble (Motion.Pop). It slides to its place when it changes (mode, primary, recentering).
+    //  An external screen lifts on press (Motion.Vanish, `hoist`: larger, shadow, same effect as the VPN rows); dragged beyond SCR_DRAG px it follows the
+    //  mouse, attracted by the closest place within SCR_SNAP_RADIUS (progressive magnet, computed by the scene from
+    //  `screensSpots`: it receives `snap_x`, `snap_y`, `pull` as parameters); it emits grab(rank) once, pick(rank)
+    //  once, track_x(x) and track_y(y) (its top left corner) at each change and, on release, land(rank, x, y) =
+    //  top left corner in logical pixels (the logic snaps it itself), then rushes to its place and squashes on contact (`hland`). A click without dragging emits pick(rank).
+    //  `isShown` false (panel closed): a running drag is abandoned, nothing is emitted. The primary one after a
+    //  change lifts, then falls back in pop. The PC is not dragged (it is the origin): pick only.
+    //  Star: that of the primary one is always there (full); `isStarrable` (extend, 2 screens or more), a star
+    //  appears on hover of the others and its click emits star(rank) (neither pick nor drag).
+    //  To be placed with `z:` so that the PC stays in front (mirror).
+    component ScreenCard(s: record, planFactor: number, ox: number, oy: number, isShown: bool,
+                         isStarrable: bool, snap_x: number, snap_y: number, pull: number,
+                         pick: event, grab: event, track_x: event, track_y: event, land: event, star: event) {
+        let cardWidth = s.w * planFactor
+        let cardHeight = s.h * planFactor
+        let behind = if(s.isMirrored and not s.isInternal, 1, 0)
+        let planX = ox + if(s.isMirrored, 0, s.x) * planFactor + behind * PLAN_COPY
+        let planY = oy + if(s.isMirrored, 0, s.y) * planFactor - behind * PLAN_COPY
+        let solo = if(s.isInternal, SCR_SOLO_OFFSET_Y, 0)
+        let glyph = if(not s.isLit, 2, if(s.isInternal, 0, 1))
+        prop restX = 0 ~glide                      // rest place: follows px, py (slides when it changes)
+        prop restY = 0 ~glide
+        follow restX = planX
+        follow restY = planY
+        on change s.uid { restX: planX ~0ms; restY: planY ~0ms }
+        prop held = 0                           // 1: caught, the drag is running
+        prop grabX = 0 ~0ms                        // offset of the mouse since the press
+        prop grabY = 0 ~0ms
+        prop hop = 0                            // 1: just became the primary one, lifts
+        let dragging = held > 0.5
+        let freeX = restX + grabX
+        let freeY = restY + grabY
+        //  Targeted place: computed by the scene (menu.plm, screensSnap*) from the position sent by track_x/track_y.
+        let dragX = freeX + (snap_x - freeX) * if(dragging, pull, 0)
+        let dragY = freeY + (snap_y - freeY) * if(dragging, pull, 0)
+        prop onBack = 0 ~settle
+        follow onBack = if(s.on, 1, 0)
+        prop litBack = 1 ~settle
+        follow litBack = if(s.isLit, 1, ALPHA_OFF)
+        prop bump = 0 ~gum
+        prop starPop = 0 ~gum  // hover of the star
+        prop starProgress = 0 ~settle
+        follow starProgress = if(isStarrable and not s.isPrimary and not dragging and max(hit.hover, star_hit.hover) > 0.5, 1, 0)
+        prop fly = 0                            // 1: released, rushes to its place (stays in the air until then)
+        prop lift = 0 ~pop                      // lifted (Vanish `hoist`): same effect as the rows of Vanish  // pleamar-lint: allow bounce-return -- lifted
+        prop touch = 0 ~jelly                    // squash at landing  // pleamar-lint: allow bounce-return -- landing
+        follow lift = if((hit.pressed > 0.5 or dragging or hop > 0.5 or fly > 0.5) and not s.isInternal and not s.isLeaving, 1, 0)
+        group { move: dragX, dragY
+            Vanish(not s.isLeaving, cardWidth, cardHeight, card, corner: RADIUS_CARD, shouldPop: true, isMiddle: true, uid: s.uid, isFresh: true, hoist: lift, hland: touch) {
+                    group { opacity: litBack
+                        Pop(bump, cardWidth / 2, cardHeight / 2) {
+                            ActFace(cardWidth, cardHeight, hit.hover, hit.pressed, corner: RADIUS_CARD)
+                        }
+                        box { from: 0, 0; size: cardWidth, cardHeight; corner: RADIUS_CARD; stroke: EDGE_WIDTH; color: green; opacity: onBack * ALPHA_FULL; show: onBack > SCR_SEEN }
+                        Glyph(pick(glyph, Icons.laptop, Icons.monitor, Icons.monitorOff), sz: ICON_LARGE, tone: if(s.on, green, if(s.isLit, ink, dim)),
+                              x: cardWidth / 2, y: cardHeight / 2 - SCR_ICON_OFFSET_Y + solo, ax: ALPHA_MID, ay: ALPHA_MID, fade: ALPHA_REST)
+                        Title(s.label, tone: if(s.isLit, ink, dim), x: cardWidth / 2, y: cardHeight / 2 - SCR_NAME_OFFSET_Y + SPACE_SMALL + solo, ax: ALPHA_MID, ay: ALPHA_MID, w: cardWidth - 2 * SPACE_SMALL)
+                        Meta("Turned off", x: cardWidth / 2, y: cardHeight / 2 + SCR_SUB_OFFSET_Y - SPACE_SMALL, ax: ALPHA_MID, ay: ALPHA_MID) { show: not s.isLit and not s.isInternal }
+                        Meta(s.sub, x: cardWidth / 2, y: cardHeight / 2 + SCR_SUB_OFFSET_Y - SPACE_SMALL, ax: ALPHA_MID, ay: ALPHA_MID, w: cardWidth - 2 * SPACE_SMALL) { show: s.isLit and not s.isInternal }
+                        Glyph(Icons.star, sz: ICON_MEDIUM, tone: sunlit, x: cardWidth - SCR_STAR, y: SCR_STAR, ax: ALPHA_MID, ay: ALPHA_MID) { show: s.isPrimary }
+                        Pop(starPop, cardWidth - SCR_STAR, SCR_STAR) {
+                            Glyph(Icons.star, sz: ICON_MEDIUM, tone: ink, x: cardWidth - SCR_STAR, y: SCR_STAR, ax: ALPHA_MID, ay: ALPHA_MID, fade: starProgress * ALPHA_FULL) { show: starProgress > SCR_SEEN }
+                        }
+                    }
+            }
+        }
+        zone box hit { from: restX, restY; size: cardWidth, cardHeight; corner: RADIUS_CARD; cursor: if(dragging, grabbing, pointer); label: s.label; active: not s.isLeaving }
+        zone box star_hit { from: restX + cardWidth - SCR_STAR - SCR_STAR_HIT / 2, restY + SCR_STAR - SCR_STAR_HIT / 2; size: SCR_STAR_HIT, SCR_STAR_HIT
+                            corner: RADIUS_CTL; cursor: pointer; label: "Main screen"; active: not s.isLeaving and not dragging }
+        on enter hit { impulse bump POP_KICK }
+        on enter star_hit while isStarrable and not s.isPrimary { impulse starPop POP_KICK }
+        on press star_hit while isStarrable and not s.isPrimary { emit star(s.index) }
+        on change s.isPrimary while s.isPrimary { hop: 1 ~0ms; hop: 0 ~0ms after 300ms }
+        on release hit while isShown and not s.isInternal and not s.isLeaving {
+            fly: 1 ~0ms
+            fly: 0 ~0ms after 380ms
+            touch: 1 ~0ms after 440ms
+            touch: 0 after 460ms
+        }
+        on drag hit while not dragging and isShown and not s.isInternal and abs(drag.dx) + abs(drag.dy) > SCR_DRAG {
+            held: 1 ~0ms
+            emit grab(s.index)
+            emit pick(s.index)
+        }
+        on drag hit while dragging { grabX: drag.dx ~0ms; grabY: drag.dy ~0ms }
+        on change freeX while dragging { emit track_x(freeX) }
+        on change freeY while dragging { emit track_y(freeY) }
+        on release hit while not dragging and isShown { emit pick(s.index) }                // before the next one, which resets held to 0
+        on release hit while dragging and isShown {
+            emit land(s.index, (dragX - ox) / planFactor, (dragY - oy) / planFactor)
+            held: 0 ~0ms
+            restX: dragX ~0ms
+            restY: dragY ~0ms
+            grabX: 0 ~0ms
+            grabY: 0 ~0ms
+        }
+        on change isShown while not isShown { held: 0 ~0ms; grabX: 0 ~0ms; grabY: 0 ~0ms }
+    }
+
+    //  "Garder ces réglages ?" bar: amber edge, remaining seconds (`left`, out of KEEP_SECONDS), emptying line,
+    //  "ANNULER" (`cancel`) and "GARDER" (`keep`). The page places it in a Motion.Unfold (`isBare`): the bar is revealed
+    //  as it opens and closes without bounce.
+    component ScreensKeep(left: number, keep: event, cancel: event, w: number = PAGE_WIDTH) {
+        prop rest = 1 ~settle
+        follow rest = clamp(left / KEEP_SECONDS, 0, 1)
+        let centerY = KEEP_HEIGHT / 2
+        size: w, KEEP_HEIGHT
+        box { from: 0, 0; size: w, KEEP_HEIGHT; corner: RADIUS_CARD; color: card }
+        box { from: 0, 0; size: w, KEEP_HEIGHT; corner: RADIUS_CARD; stroke: EDGE_WIDTH; color: amber; opacity: ALPHA_SOFT }
+        Glyph(Icons.hourglass, sz: ICON_LARGE, tone: amber, x: KEEP_ICON_X, y: centerY, ax: ALPHA_MID, ay: ALPHA_MID)
+        Title("Keep these settings?", x: KEEP_TEXT_X, y: centerY - SPACE_SMALL, ay: ALPHA_MID)
+        row { at: KEEP_TEXT_X, centerY + SPACE_MEDIUM; anchor: left middle; gap: SPACE_EXTRA_SMALL; align: center
+            Meta("back to the previous ones in")
+            Meta("{round(left)}")
+            Meta("seconds")
+        }
+        row { at: w - CARD_EDGE, centerY; anchor: right middle; gap: SPACE_MEDIUM
+            Button("CANCEL", cancel, w: KEEP_BUTTON_WIDTH)
+            Button("KEEP", keep, w: KEEP_BUTTON_WIDTH, tone: chipBackground, fg: green)
+        }
+        box { from: SPACE_MEDIUM, KEEP_HEIGHT - SPACE_EXTRA_SMALL; size: (w - 2 * SPACE_MEDIUM) * rest, 2; corner: 1; color: amber }
+    }
+}

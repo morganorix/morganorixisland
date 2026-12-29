@@ -1,0 +1,17 @@
+#!/bin/sh
+# Rights of an MPRIS player the engine does not publish: skip to next track, go back to previous.
+# Usage: player-controls <id>        (src/Controller/Player.luau; id = `players[].id` of the media service, e.g. "firefox.instance_1_1324")
+# One line "<next><TAB><previous>", each true or false. Exit 2: invalid id; 1: the player does not answer.
+set -u
+LC_ALL=C; export LC_ALL
+. "$(dirname "$0")/lib/bus-property.sh"
+id=${1:-}
+case "$id" in
+    ""|-*|*[!A-Za-z0-9._-]*) echo "player-controls : id invalide" >&2; exit 2 ;;
+esac
+# busctl: `b true` then `b false`, in the order asked.
+out=$(bus_property --user "org.mpris.MediaPlayer2.$id" /org/mpris/MediaPlayer2 org.mpris.MediaPlayer2.Player CanGoNext CanGoPrevious \
+    | sed -n 's/^b \(true\|false\)$/\1/p')
+set -- $out
+[ $# = 2 ] || { echo "player-controls : $id ne répond pas" >&2; exit 1; }
+printf '%s\t%s\n' "$1" "$2"

@@ -1,0 +1,98 @@
+// Night light page: the day arc and the temperature.
+
+import "../Theme/Tokens.plm"
+import "../Theme/Icons.plm"
+import "../Theme/Type.plm"
+import "../Theme/Motion.plm"
+import "../Component/Surfaces.plm"
+import "../Component/Controls.plm"
+
+library NightLightUi {
+    let ARC_HEIGHT = 74                      // day arc: its height…
+    let ARC_RADIUS = 62                      // …its radius
+    let ARC_WIDTH = 1.2                     // the horizon…
+    let NIGHT_WIDTH = 3                     // …and the night range
+    let ARC_SUN_RADIUS = 6                   // the sun or moon on the arc
+    let ARC_KNOB = 6                    // handles of the range (start, end)…
+    let ARC_HIT = 14                    // …and the grab margin around the arc
+    let ARC_HALF = 180                  // the arc in degrees (atan2: 0 on the right, 180 on the left)…
+    let ARC_QUARTER = 90                // …and under the horizon, beyond -90: stuck to the left end
+    let HALF_TURN = ARC_HALF * 1deg     // the same half circle, as an angle
+    let TEMPERATURE_HEIGHT = 8                      // temperature track…
+    let TEMP_KNOB = 7                   // …its knob
+    let TEMP_STEPS = 8                  // warm → cold gradient, in steps
+
+    //  Day arc: the horizon as a half circle (midnight on the left, noon at the top), the night range
+    //  `from` → `to` (fractions of the day, which may cross midnight) in a warm tint, bright if `on`,
+    //  and the body at time `t`: sun by day, moon within the range. The handles `from` and `to`
+    //  slide along the arc: the one closest to the press is grabbed, set_from / set_to receive
+    //  the pointed time (fraction of the day; under the horizon, stuck to the closest end).
+    component SunArc(t: number, from: number, to: number, isOn: bool, set_from: event, set_to: event, w: number = PAGE_WIDTH) {
+        let centerX = w / 2
+        let centerY = ARC_HEIGHT
+        let wraps = from > to
+        let firstStart = from
+        let firstEnd = if(wraps, 1, to)
+        let SECOND_START = 0
+        let secondEnd = if(wraps, to, 0)
+        let dark = if(wraps, t >= from or t < to, t >= from and t < to)
+        let phi = 180 - t * 180
+        let firstSpan = (firstEnd - firstStart) * HALF_TURN
+        let firstRotation = ((firstStart + firstEnd) / 2 * 180 - 90) * 1deg
+        let secondSpan = (secondEnd - SECOND_START) * HALF_TURN
+        let secondRotation = ((SECOND_START + secondEnd) / 2 * 180 - 90) * 1deg
+        size: w, ARC_HEIGHT
+        arc { at: centerX, centerY; radius: ARC_RADIUS; span: HALF_TURN; width: ARC_WIDTH; color: line }
+        arc { at: centerX, centerY; radius: ARC_RADIUS; span: firstSpan; rotate: firstRotation
+              width: NIGHT_WIDTH; color: warm; opacity: if(isOn, ALPHA_FULL, ALPHA_DIM) }
+        arc { at: centerX, centerY; radius: ARC_RADIUS; span: secondSpan; rotate: secondRotation
+              width: NIGHT_WIDTH; color: warm; opacity: if(isOn, ALPHA_FULL, ALPHA_DIM); show: wraps }
+        Eclipse(if(dark, 0, 1), centerX + ARC_RADIUS * cos(phi), centerY - ARC_RADIUS * sin(phi), ARC_SUN_RADIUS, sunlit, ink, background)
+        let fromAngle = 180 - from * 180
+        let toAngle = 180 - to * 180
+        prop grabTo = 0
+        Press(hit.hover * if(grabTo > 0.5, 0, 1), hit.pressed * if(grabTo > 0.5, 0, 1), centerX + ARC_RADIUS * cos(fromAngle), centerY - ARC_RADIUS * sin(fromAngle)) {
+            ellipse { at: centerX + ARC_RADIUS * cos(fromAngle), centerY - ARC_RADIUS * sin(fromAngle); radius: ARC_KNOB; color: warm; opacity: if(isOn, ALPHA_FULL, ALPHA_REST) }
+        }
+        Press(hit.hover * grabTo, hit.pressed * grabTo, centerX + ARC_RADIUS * cos(toAngle), centerY - ARC_RADIUS * sin(toAngle)) {
+            ellipse { at: centerX + ARC_RADIUS * cos(toAngle), centerY - ARC_RADIUS * sin(toAngle); radius: ARC_KNOB; color: warm; opacity: if(isOn, ALPHA_FULL, ALPHA_REST) }
+        }
+        //  Pointed time: angle seen from the center (degrees, 0 on the right, 180 on the left) → fraction of the day.
+        zone box hit { from: centerX - ARC_RADIUS - ARC_HIT, centerY - ARC_RADIUS - ARC_HIT; size: 2 * (ARC_RADIUS + ARC_HIT), ARC_RADIUS + 2 * ARC_HIT
+                       cursor: if(hit.pressed > 0.5, grabbing, grab); label: "Night light range" }
+        on press hit {
+            grabTo: if(abs((ARC_HALF - if(atan2(centerY - local.y, local.x - centerX) < -ARC_QUARTER, ARC_HALF, clamp(atan2(centerY - local.y, local.x - centerX), 0, ARC_HALF))) / ARC_HALF - to)
+                        < abs((ARC_HALF - if(atan2(centerY - local.y, local.x - centerX) < -ARC_QUARTER, ARC_HALF, clamp(atan2(centerY - local.y, local.x - centerX), 0, ARC_HALF))) / ARC_HALF - from), 1, 0)
+        }
+        on drag hit while grabTo < 0.5 {
+            emit set_from((ARC_HALF - if(atan2(centerY - local.y, local.x - centerX) < -ARC_QUARTER, ARC_HALF, clamp(atan2(centerY - local.y, local.x - centerX), 0, ARC_HALF))) / ARC_HALF)
+        }
+        on drag hit while grabTo > 0.5 {
+            emit set_to((ARC_HALF - if(atan2(centerY - local.y, local.x - centerX) < -ARC_QUARTER, ARC_HALF, clamp(atan2(centerY - local.y, local.x - centerX), 0, ARC_HALF))) / ARC_HALF)
+        }
+    }
+
+    //  Temperature of the night light: `value` 0 (warm) → 1 (cold), on a gradient; the knob
+    //  follows without bounce, kept within the track.
+    component TempTrack(value: number, set: event, grab: event, isEnabled: bool = true, w: number = PAGE_WIDTH) {
+        let trackWidth = w - TEXT_X - LEVEL_VALUE_WIDTH
+        let centerY = ROW_HEIGHT / 2
+        let valueClamped = clamp(value, 0, 1)
+        prop valueSmooth = 0 ~quick
+        follow valueSmooth = valueClamped
+        let seg = (trackWidth - 2 * TEMP_KNOB) / TEMP_STEPS
+        let knobX = TEMP_KNOB + clamp(valueSmooth, 0, 1) * (trackWidth - 2 * TEMP_KNOB)
+        size: w, ROW_HEIGHT
+        row { at: TEXT_X, centerY; anchor: left middle
+            Slider(valueClamped, set, grab, "Temperature", trackWidth, isEnabled: isEnabled, inset: TEMP_KNOB) {
+                group {
+                    clip box { from: TEMP_KNOB, (CTL_HEIGHT - TEMPERATURE_HEIGHT) / 2; size: trackWidth - 2 * TEMP_KNOB, TEMPERATURE_HEIGHT; corner: TEMPERATURE_HEIGHT / 2 }
+                    repeat i in 0..TEMP_STEPS {
+                        box { from: TEMP_KNOB + i * seg, (CTL_HEIGHT - TEMPERATURE_HEIGHT) / 2; size: seg + 1, TEMPERATURE_HEIGHT; color: mix(warm, cool, i / (TEMP_STEPS - 1)) }
+                    }
+                }
+                ellipse { at: knobX, CTL_HEIGHT / 2; radius: TEMP_KNOB; color: ink }
+            }
+        }
+    }
+}

@@ -1,0 +1,259 @@
+#!/bin/sh
+# Screens: reading and setting of the plugged screens (src/Controller/Screens.luau, Screen page).
+# Usage: screens get | apply output=NAME key=value… [output=NAME key=value…]… [primary=NAME] | watch
+#   get   : one screen per line (hyprctl monitors all), tab-separated fields:
+#           name, description, width, height, refresh (Hz, 2 decimals), scale, orientation (0..7),
+#           x, y, off (0/1), mirrored screen ("none" if none), announced modes ("1920x1080@60.01,…")
+#   apply : `output=NAME` opens the block of a plugged screen; its settings follow, all optional:
+#           mode=WxH@F (one of the announced modes) or preferred, position=XxY (integers, may be negative),
+#           scale=1|1.25|1.5|2, transform=0..3 (landscape, portrait, flipped landscape, flipped portrait),
+#           mirror=NAME (mirrors another plugged screen), disabled=0|1;
+#           primary=NAME: workspace 1 opens on that screen.
+#           The caller passes every configured screen: the menu file is replaced by exactly those.
+#           A setting with a value outside these lists (scale 1.6667, orientation 4..7 from elsewhere): omit it.
+#   watch : writes "changed" at each screen plugged or unplugged (Hyprland event socket,
+#           `monitoradded>>`, `monitorremoved>>`); outside Hyprland: exits at once, code 0; socket
+#           unreachable or closed: code 5 (restarted by Feature:keepRunning). SCREENS_SOCKET: socket read (tests).
+# All is checked against `get` first; also refused (black screen): no given screen showing its own
+# image, a mirror of a screen that is off or itself mirroring, a primary screen off or mirroring.
+# Then written to ~/.config/hypr/menu-monitors.lua (read at the end of hyprland.lua), like nwg-displays:
+# never a rule sent live (they pile up, an old mirror survives) but `hyprctl reload`, which clears every
+# screen rule and rereads the config. In the file, a screen is named by its description (`desc:…`, keeps
+# its settings on another port) when it only has safe characters, else by its name.
+# If reload does not answer `ok` or `hyprctl configerrors` cites the menu file: the old file is put back
+# (removed if it did not exist), reload is run once more, code 4.
+# Exit codes: 2 usage or value refused, 3 hyprctl, jq or flock missing (or lock impossible), 4 refused by
+# Hyprland (old file restored) or menu file not writable (nothing changed), 5 Hyprland unreachable.
+# (Code 1, "applied but not saved", has no case: the file is written before applying.)
+# SCREENS_CONFIG: written file (tests).
+set -u
+CONFIG="${SCREENS_CONFIG:-$HOME/.config/hypr/menu-monitors.lua}"
+TAB=$(printf '\t')
+
+DIE_PREFIX="screens : "
+. "${0%/*}/lib/common.sh"
+need_tools() {
+    for t in hyprctl jq flock; do command -v "$t" >/dev/null || die 3 "$t absent"; done
+}
+
+# Common resolutions also offered for a built-in screen (Windows driver: the graphics card upscales),
+# "WxH" separated by spaces. Only those with the ratio of the largest announced mode and smaller both
+# ways count. RATIO_EPS: tolerated ratio gap (1366x768 is not quite 16:9).
+EXTRA_DEFS="2560x1600 2560x1440 1920x1200 1920x1080 1680x1050 1600x1200 1600x900 1440x900 1366x768 1280x1024 1280x960 1280x800 1280x720 1024x768 1024x640 1024x576 800x600"
+RATIO_EPS=0.01
+INTERNAL_RE="^(eDP|LVDS|DSI)-"
+
+# The flattened reading (see header); refresh and modes without "Hz"; for a built-in output, the
+# EXTRA_DEFS resolutions after the announced modes, largest to smallest, at the integer refresh
+# of the largest announced mode.
+monitors() {
+    json=$(hyprctl monitors all -j 2>/dev/null) || return 1
+    printf '%s\n' "$json" | jq -r --arg defs "$EXTRA_DEFS" --argjson eps "$RATIO_EPS" --arg internal "$INTERNAL_RE" '
+        def size: capture("^(?<w>[0-9]+)x(?<h>[0-9]+)@(?<f>[0-9.]+)$") | {w: (.w | tonumber), h: (.h | tonumber), f: (.f | tonumber)};
+        def extra($modes):
+            ($modes | map(size)) as $m
+            | if ($m | length) == 0 then [] else
+                ($m | max_by(.w * .h)) as $big
+                | [$defs | split(" ")[] | capture("^(?<w>[0-9]+)x(?<h>[0-9]+)$")
+                    | {w: (.w | tonumber), h: (.h | tonumber)}
+                    | select(.w < $big.w and .h < $big.h
+                        and ((.w / .h) - ($big.w / $big.h) | fabs) < $eps
+                        and (. as $d | $m | all(.w != $d.w or .h != $d.h)))]
+                | sort_by(-(.w * .h))
+                | map("\(.w)x\(.h)@\($big.f | round)") end;
+        # Mirrored screen: Hyprland gives its number ("0"), the reading gives its port.
+        (map({key: (.id | tostring), value: .name}) | from_entries) as $by_id
+        | .[] | (.availableModes | map(sub("Hz$"; ""))) as $modes
+        | [.name, .description, .width, .height,
+        ((.refreshRate * 100 | round) / 100), .scale, .transform, .x, .y,
+        (if .disabled then 1 else 0 end), ($by_id[.mirrorOf | tostring] // .mirrorOf),
+        (($modes + (if (.name | test($internal)) then extra($modes) else [] end)) | join(","))] | @tsv' 2>/dev/null
+}
+
+cmd_get() {
+    need_tools
+    out=$(monitors) && [ -n "$out" ] || die 5 "Hyprland injoignable"
+    printf '%s\n' "$out"
+}
+
+# Field $2 (1 = name) of screen $1 in the reading $LIST; empty if not plugged.
+field() { printf '%s\n' "$LIST" | awk -F "$TAB" -v n="$1" -v f="$2" '$1 == n { print $f; exit }'; }
+# Plugged, and name safe inside a Lua string (from hyprctl, but copied into the sent code).
+plugged() {
+    case "$1" in ''|*[!A-Za-z0-9._-]*) return 1 ;; esac
+    [ -n "$(field "$1" 1)" ]
+}
+has_mode() { field "$1" 12 | tr ',' '\n' | grep -qxF -- "$2"; }
+
+# How a rule names a screen: its description if safe in a Lua string and unique to it
+# (two identical screens without serial number share it), else its name.
+target() {
+    d=$(field "$1" 2)
+    case "$d" in ''|*[!A-Za-z0-9\ ._\(\)-]*) echo "$1"; return ;; esac
+    n=$(printf '%s\n' "$LIST" | awk -F "$TAB" -v d="$d" '$2 == d { c++ } END { print c + 0 }')
+    if [ "$n" = 1 ]; then echo "desc:$d"; else echo "$1"; fi
+}
+
+# State of a screen after apply: "off<TAB>mirrored" (mirrored empty if none), taken from the given
+# blocks ($BLOCKS: name, off, mirrored), else from the reading.
+state_of() {
+    b=$(printf '%s\n' "$BLOCKS" | awk -F "$TAB" -v n="$1" '$1 == n { print $2 FS $3; f = 1; exit } END { exit !f }') &&
+        { printf '%s\n' "$b"; return; }
+    m=$(field "$1" 11); [ "$m" = none ] && m=""
+    printf '%s%s%s\n' "$(field "$1" 10)" "$TAB" "$m"
+}
+# On and showing its own image (neither off nor mirroring another).
+shows_own() { [ "$(state_of "$1")" = "0$TAB" ]; }
+
+cmd_apply() {
+    [ $# -ge 1 ] || die 2 "usage : apply output=NOM clé=valeur… [primary=NOM]"
+    need_tools
+    # No value can cut or close the Lua string (newline, tab, quote, backslash).
+    NL='
+'
+    for a in "$@"; do
+        case "$a" in *"$NL"*|*"$TAB"*|*\"*|*\\*) die 2 "caractère refusé dans : $a" ;; esac
+    done
+
+    DIR="${XDG_STATE_HOME:-$HOME/.local/state}/pleamar-menu"
+    mkdir -p "$DIR" || die 3 "dossier d'état impossible à créer : $DIR"
+    exec 9>"$DIR/screens.lock"
+    flock 9 || die 3 "verrou impossible : $DIR/screens.lock"
+    # Read under the lock: two `apply` in a row each check the state left by the other.
+    LIST=$(monitors) && [ -n "$LIST" ] || die 5 "Hyprland injoignable"
+
+    lines=""; BLOCKS=""; cur=""; seen=" "; outs=" "; primary=""
+    # $1: line of the file (screen by description, follows the device).
+    add_line() { lines="$lines${lines:+$TAB}$1"; }
+    # Closes the current block: its hl.monitor line, in a fixed order.
+    flush() {
+        [ -n "$cur" ] || return 0
+        spec=""
+        if [ "$off" = 1 ]; then
+            spec="$spec, disabled = true"; mirror=""
+        else
+            [ -n "$mode" ] && spec="$spec, mode = \"$mode\""
+            [ -n "$pos" ] && spec="$spec, position = \"$pos\""
+            [ -n "$scale" ] && spec="$spec, scale = $scale"
+            [ -n "$transform" ] && spec="$spec, transform = $transform"
+            [ -n "$mirror" ] && spec="$spec, mirror = \"$mirror\""
+        fi
+        add_line "hl.monitor({ output = \"$(target "$cur")\"$spec })"
+        BLOCKS="$BLOCKS${BLOCKS:+$NL}$cur$TAB$off$TAB$mirror"
+    }
+    for a in "$@"; do
+        key="${a%%=*}"; value="${a#*=}"
+        [ "$key" != "$a" ] || die 2 "argument sans valeur : $a"
+        case "$key" in
+            output)
+                flush
+                plugged "$value" || die 2 "écran non branché : $value"
+                case "$outs" in *" $value "*) die 2 "écran donné deux fois : $value" ;; esac
+                outs="$outs$value "
+                cur="$value"; seen=" "; mode=""; pos=""; scale=""; transform=""; mirror=""; off=0
+                continue ;;
+            primary)
+                [ -z "$primary" ] || die 2 "écran principal donné deux fois"
+                plugged "$value" || die 2 "écran principal non branché : $value"
+                primary="$value"
+                continue ;;
+        esac
+        [ -n "$cur" ] || die 2 "réglage avant output=… : $a"
+        case "$seen" in *" $key "*) die 2 "réglage donné deux fois pour $cur : $key" ;; esac
+        seen="$seen$key "
+        case "$key" in
+            mode)
+                case "$value" in
+                    preferred) ;;
+                    *[!0-9x@.]*|'') die 2 "mode refusé : $value" ;;
+                    *) has_mode "$cur" "$value" || die 2 "mode non annoncé par $cur : $value" ;;
+                esac
+                mode="$value" ;;
+            position)
+                case "$value" in *[!0-9x-]*|'') die 2 "position refusée : $value" ;; esac
+                printf '%s\n' "$value" | grep -qxE -- '-?[0-9]{1,5}x-?[0-9]{1,5}' || die 2 "position refusée : $value"
+                pos="$value" ;;
+            scale)
+                case "$value" in 1|1.25|1.5|2) scale="$value" ;; *) die 2 "échelle refusée : $value" ;; esac ;;
+            transform)
+                case "$value" in [0-3]) transform="$value" ;; *) die 2 "orientation refusée : $value" ;; esac ;;
+            mirror)
+                plugged "$value" || die 2 "écran recopié non branché : $value"
+                [ "$value" != "$cur" ] || die 2 "un écran ne se recopie pas lui-même : $value"
+                mirror="$value" ;;
+            disabled)
+                case "$value" in 0|1) off="$value" ;; *) die 2 "disabled refusé : $value" ;; esac ;;
+            *) die 2 "réglage inconnu : $key" ;;
+        esac
+    done
+    flush
+    [ -n "$lines" ] || die 2 "aucun écran donné (output=…)"
+
+    # Black screen: at least one given screen must show its own image; a mirror must target such a
+    # screen (neither off nor itself mirroring); workspace 1 too.
+    lit=0
+    for n in $outs; do
+        m=$(state_of "$n" | cut -f2)
+        if [ -n "$m" ]; then
+            shows_own "$m" || die 2 "$n recopierait un écran éteint ou lui-même recopié : $m"
+        elif shows_own "$n"; then
+            lit=$((lit + 1))
+        fi
+    done
+    [ "$lit" -ge 1 ] || die 2 "aucun écran allumé : refusé (écran noir)"
+    if [ -n "$primary" ]; then
+        shows_own "$primary" || die 2 "écran principal éteint ou recopié : $primary"
+        add_line "hl.workspace_rule({ workspace = \"1\", monitor = \"$(target "$primary")\", default = true })"
+    fi
+
+    dir=$(dirname "$CONFIG"); old="$CONFIG.old.$$"; tmp="$CONFIG.tmp.$$"
+    mkdir -p "$dir" || die 4 "dossier impossible à créer : $dir"
+    had=0
+    if [ -e "$CONFIG" ]; then
+        cp -p "$CONFIG" "$old" || die 4 "copie de l'ancien fichier impossible : $CONFIG"
+        had=1
+    fi
+    { echo "-- Écrit par le menu (page Écran, bin/screens) : ne pas modifier à la main."
+      printf '%s\n' "$lines" | tr "$TAB" '\n'; } > "$tmp" 2>/dev/null && mv -f "$tmp" "$CONFIG" ||
+        { rm -f "$tmp" "$old"; die 4 "écriture impossible : $CONFIG"; }
+    errs=""
+    answer=$(hyprctl reload 2>&1) && [ "$answer" = ok ] && errs=$(hyprctl configerrors 2>&1) &&
+        ! printf '%s\n' "$errs" | grep -qF -- "$(basename "$CONFIG")" && { rm -f "$old"; return 0; }
+    [ "$answer" = ok ] && answer="${errs:-configerrors injoignable}"
+    if [ "$had" = 1 ]; then mv -f "$old" "$CONFIG"; else rm -f "$CONFIG"; fi
+    hyprctl reload >/dev/null 2>&1
+    die 4 "refusé par Hyprland (ancien fichier remis) : $answer"
+}
+
+# Python to read the socket (sh cannot, socat would be one more dependency).
+WATCH_PY='
+import socket, sys
+s = socket.socket(socket.AF_UNIX)
+try:
+    s.connect(sys.argv[1])
+except OSError as e:
+    print("screens : socket injoignable : %s" % e, file=sys.stderr); sys.exit(5)
+buf = b""
+while True:
+    data = s.recv(4096)
+    if not data:
+        print("screens : socket fermé", file=sys.stderr); sys.exit(5)
+    buf += data
+    *lines, buf = buf.split(b"\n")
+    for line in lines:
+        if line.startswith((b"monitoradded>>", b"monitorremoved>>")):
+            print("changed", flush=True)
+'
+cmd_watch() {
+    [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ] || exit 0
+    command -v python3 >/dev/null || die 3 "python3 absent"
+    sock="${SCREENS_SOCKET:-${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/hypr/$HYPRLAND_INSTANCE_SIGNATURE/.socket2.sock}"
+    exec python3 -I -c "$WATCH_PY" "$sock"   # exec: stopping the watcher stops python
+}
+
+case "${1:-}" in
+    get) cmd_get ;;
+    watch) cmd_watch ;;
+    apply) shift; cmd_apply "$@" ;;
+    *) die 2 "get | watch | apply output=NOM mode=… position=… scale=… transform=… mirror=… disabled=… [primary=NOM]" ;;
+esac

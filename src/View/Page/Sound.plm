@@ -1,0 +1,63 @@
+part PageSound {
+    // Sound page: levels, devices, applications and the sound drawing.
+    page sound "Sound" {
+        let APPS_HEAD_TRIM = GAP / 2                            // Applications title → first app: half GAP
+        let isSoundSeen = open and view == sound
+        column pg_sound { at: PAGE_X, PAGE_Y
+            Page("SOUND", navigateBack) {
+                column { gap: GAP
+                    //  Devices: one row per sound card (output and microphone together), the gear opens its options.
+                    column { gap: GAP; show: soundDevices.count > 0 or isSoundWaiting
+                        Section("Audio devices")
+                        //  The list follows its height on a spring: a wrong kept count does not make what is
+                        //  below jump.
+                        Pile(PAGE_WIDTH, devices.height, isClipped: true) {
+                            column devices { gap: GAP
+                                //  Grey rows until the first reading ends: cards already published stay hidden until then.
+                                WaitList(WAIT_ROW, WAIT_SLOTS, ROW_HEIGHT, isSoundWaiting, isSoundSeen, shown: soundWaitCount) { show: isSoundWaiting }
+                                //  A model has one key for the whole scene: every loop on it (here and in the drawing) names the same.
+                                for d in soundDevices key d.key {
+                                    DevRow(if(d.isBluetooth, 1, 0), d.name, d.hasOut, d.isOutMuted, d.hasIn, d.isInMuted,
+                                           deviceMute, deviceMicrophoneMute, soundDeviceOpen, deviceDefault, arg: d.index, isMicrophoneOn: d.isInOk, isOutOn: d.isOutOk,
+                                           isDefOk: d.canDef, isDefOn: d.isDef, isDefLock: d.isDefLock) { show: not isSoundWaiting }
+                                }
+                            }
+                        }
+                    }
+                    //  Applications: the section exists only if there is one; its title unfolds with
+                    //  the first and folds with the last, on a spring (reversible: a pause
+                    //  and a quick resume do not break it, unlike a Vanish).
+                    //  The first application rises by APPS_HEAD_TRIM (half of GAP) under the title; the
+                    //  next ones keep GAP between them. The title overflows its reduced place, without clipping.
+                    column apps_head { show: streams.count > 0; size: PAGE_WIDTH, max(apps_fold.height - APPS_HEAD_TRIM, 0)
+                        column apps_fold {
+                            Unfold(soundApps > 0, PAGE_WIDTH, 0, SECTION_HEIGHT, card, line, isBare: true) { Section("Applications") }
+                        }
+                    }
+                    for s in streams key s.key {
+                        Vanish(not s.isLeaving, PAGE_WIDTH, ROW_HEIGHT, card, corner: RADIUS_CARD) {
+                            whole {
+                                DevRow(2, s.name, true, s.isMuted, true, s.isMicrophoneMuted, appMute, appMicrophoneMute, appOptions, deviceDefault,
+                                       arg: s.index, isMicrophoneOn: s.isListening)
+                            }
+                        }
+                    }
+                    //  Sound drawing: sources → this PC → outputs, microphones below; a line of text explains the hover.
+                    Section("Routing")
+                    //  While the sound is awaited: grey chips and the height of the last time.
+                    let mapRows = if(isSoundWaiting, soundMapRowsWaitCount, soundMapRows)
+                    let mapMics = if(isSoundWaiting, soundMapMicsWaitCount, soundMapMics)
+                    SoundMap(mapRows, mapMics, isSoundWaiting, isSoundSeen, soundWaitCount) {
+                        for s in streams key s.key {
+                            SoundApp(s, soundHot, soundMapRows, soundMapMics, soundMapSources, soundMapHot, appOptions) { show: not isSoundWaiting }
+                        }
+                        for d in soundDevices key d.key {
+                            SoundDev(d, streams.count, soundHot, soundMapRows, soundMapMics, soundMapSources, soundMapOuts, isSoundPassing, soundMapHeard, soundMapHot,
+                                     deviceMute, soundOutPick, deviceMicrophoneMute, soundInPick) { show: not isSoundWaiting }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

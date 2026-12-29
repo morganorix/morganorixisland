@@ -1,0 +1,456 @@
+// Screen recording page: the tile of a capture mode (drawing, name, shortcut) and the link to the captures folder.
+// Home: the tile of the waiting capture (ShotTile) and that of the running film (RecordingTile).
+
+import "../Theme/Tokens.plm"
+import "../Theme/Icons.plm"
+import "../Theme/Type.plm"
+import "../Theme/Motion.plm"
+import "../Component/Surfaces.plm"
+import "../Component/Controls.plm"
+
+library CaptureUi {
+    let NOTE_BACKGROUND = rgb(0.1098, 0.1059, 0.0863)   // bubble of a comment (#1C1B16), while typing and once rendered
+    let NOTE_ALPHA = 90%
+    let TILE_HEIGHT = 64                 // tile of a mode: the height of a mode card of Battery (MODE_HEIGHT)
+    let TILE_FIG_X = SPACE_EXTRA_LARGE          // left edge of the drawing in the tile
+    let TILE_FIG_SCALE = 0.75           // the drawing is scaled down by this much there
+    let TILE_LINE_OFFSET_Y = SPACE_MEDIUM         // from the middle of the tile to the middle of the name (above) and of the keys (below)
+    let TILE_KEYS_GAP = SPACE_EXTRA_SMALL       // gap between two keys
+    //  Drawing of a mode, FIG_WIDTH × FIG_HEIGHT: the screen, and inside it what is taken.
+    let FIG_WIDTH = 64
+    let FIG_HEIGHT = 44
+    let FIG_LINE = 2                // stroke thickness
+    let FIG_RADIUS = 4                   // corner of the screen
+    let FIG_IN_RADIUS = 2                // corner of the area, of the window
+    let ZONE_X = 16                 // area (dashes)
+    let ZONE_Y = 11
+    let ZONE_WIDTH = 30
+    let ZONE_HEIGHT = 20
+    let ZONE_DASHES = 4             // dashes top and bottom…
+    let ZONE_SIDE = 2               // …and on each side
+    let DASH_IN = 0.25              // a dash takes half of its share, centered
+    let CURSOR_X = ZONE_X + ZONE_WIDTH  // pointer drawn at the corner of the area (image)
+    let CURSOR_Y = ZONE_Y + ZONE_HEIGHT
+    let CURSOR_LEN = 6
+    let WIN_X = 12                  // window
+    let WIN_Y = 9
+    let WIN_WIDTH = 36
+    let WIN_HEIGHT = 25
+    let WIN_BAR = 6                 // title bar of the window
+    let CORNER_IN = 7               // full screen (image): brackets at the corners, at this inset…
+    let CORNER_LEN = 4              // …of this length
+    let TILE_TEXT_X = TILE_FIG_X + FIG_WIDTH * TILE_FIG_SCALE + SPACE_EXTRA_LARGE  // start of the name and keys
+    let HOME_TILE_HEIGHT = 68                // home tiles (RecordingTile, ShotTile)
+    let SHOT_THUMB_WIDTH = 64               // thumbnail of the capture (ShotTile): 16:9, = image capture_thumb
+    let SHOT_THUMB_HEIGHT = 36
+    let SHOT_X_WIDTH = 24                   // ✕ of ShotTile, at the right end
+    let SHOT_TITLE_RISE = 9                 // from the middle of ShotTile up to its title…
+    let SHOT_DETAIL_DROP = 10               // …and down to the line under it
+    let SHOT_SAVE_WIDTH = 104               // buttons of ShotTile
+    let SHOT_COPY_WIDTH = 72
+    let SHOT_EDIT_WIDTH = 88
+    let SHOT_FOLDER_WIDTH = 80
+    let SHOT_STOP_WIDTH = 80
+    let SHOT_FILL_MIX = 0.22                // part of green in the background that fills during a montage
+    let PERCENT_FULL = 100
+    let JOB_DOT_RADIUS = 4                  // record dot of the drop of the pill (JobBubble)
+    let JOB_RING_RADIUS = 10.5              // its montage ring…
+    let JOB_RING_WIDTH = 2.5
+    let JOB_TURN = 360                      // degrees of a full ring
+    let REC_DOT_RADIUS = 4                   // record dot (video)
+    let REC_DOT_RADIUS_FULL = 6              // …of the full screen
+    let FOLDER_HIT_PAD = SPACE_EXTRA_SMALL      // the folder link is clickable a little beyond its text
+    let SWATCH_HIT = CTL_HEIGHT          // color swatch of the editor: its box (clickable)…
+    let COLOR_DOT_RADIUS = 8                // …the radius of the disc…
+    let COLOR_DOT_RING_RADIUS = 12            // …and that of the ring of the chosen color
+    let COLOR_RED    = rgb(0.8784, 0.3922, 0.3529)   // #E0645A; C_*: colors of bin/capture, in the order of captureEditColor
+    let COLOR_YELLOW = rgb(1, 0.8235, 0.2471)        // #FFD23F
+    let COLOR_GREEN  = rgb(0.6627, 0.7686, 0.4980)   // #A9C47F
+    let COLOR_BLUE   = rgb(0.2314, 0.6078, 1)        // #3B9BFF
+    let COLOR_WHITE  = rgb(1, 1, 1)                  // #FFFFFF
+    let COLOR_YELLOW_INDEX = 1
+    let COLOR_GREEN_INDEX  = 2
+    let COLOR_BLUE_INDEX   = 3
+    let COLOR_WHITE_INDEX  = 4
+    let COLORS_COUNT = 5                // color row (ColorRow)…
+    let WIDTHS_COUNT = 3                // …and width row (WidthRow)
+    let TOOL_PAD = SPACE_SMALL             // editor tool: margin to the right of its label
+    let DOT_RADIUS_0 = 3                  // dots of the three widths (thin, medium, thick): radius
+    let DOT_RADIUS_1 = 5
+    let DOT_RADIUS_2 = 8
+    let STROKE_WIDTH_0 = 2               // widths of the drawings, image px (rank 0 thin, 1 medium, 2 thick):
+    let STROKE_WIDTH_1 = 4               // copy of bin/capture and Core/Support/CaptureGeometry.luau: change all three;
+    let STROKE_WIDTH_2 = 7               // only place of the scene
+    let MARK_WIDTH_0 = 10
+    let MARK_WIDTH_1 = 18
+    let MARK_WIDTH_2 = 28
+    let TEXT_POINTS_0 = 20
+    let TEXT_POINTS_1 = 28
+    let TEXT_POINTS_2 = 40
+
+    //  Drawing of the mode `kind` (0 area, 1 window, 2 full screen), FIG_WIDTH × FIG_HEIGHT, with `tone` strokes;
+    //  `isVideo`: a record dot instead of the pointer and the brackets.
+    component ShotFigure(kind: number, tone: color, isVideo: bool = false) {
+        let screen = kind == 2
+        let dashWidth = ZONE_WIDTH / ZONE_DASHES
+        let dashHeight = ZONE_HEIGHT / ZONE_SIDE
+        let wcx = WIN_X + WIN_WIDTH / 2
+        let wcy = WIN_Y + WIN_BAR + (WIN_HEIGHT - WIN_BAR) / 2
+        size: FIG_WIDTH, FIG_HEIGHT
+        box { from: 0, 0; size: FIG_WIDTH, FIG_HEIGHT; corner: FIG_RADIUS; color: ring; show: screen and not isVideo }
+        box { from: 0, 0; size: FIG_WIDTH, FIG_HEIGHT; corner: FIG_RADIUS; stroke: FIG_LINE; color: if(screen, tone, idle) }
+        group { show: kind == 0
+            repeat i in 0..ZONE_DASHES {
+                box { from: ZONE_X + dashWidth * i + dashWidth * DASH_IN, ZONE_Y; size: dashWidth / 2, FIG_LINE; color: tone }
+                box { from: ZONE_X + dashWidth * i + dashWidth * DASH_IN, ZONE_Y + ZONE_HEIGHT - FIG_LINE; size: dashWidth / 2, FIG_LINE; color: tone }
+            }
+            repeat i in 0..ZONE_SIDE {
+                box { from: ZONE_X, ZONE_Y + dashHeight * i + dashHeight * DASH_IN; size: FIG_LINE, dashHeight / 2; color: tone }
+                box { from: ZONE_X + ZONE_WIDTH - FIG_LINE, ZONE_Y + dashHeight * i + dashHeight * DASH_IN; size: FIG_LINE, dashHeight / 2; color: tone }
+            }
+            line { from: CURSOR_X, CURSOR_Y; to: CURSOR_X + CURSOR_LEN, CURSOR_Y + CURSOR_LEN; width: FIG_LINE; color: tone; show: not isVideo }
+            ellipse { at: ZONE_X + ZONE_WIDTH / 2, ZONE_Y + ZONE_HEIGHT / 2; radius: REC_DOT_RADIUS; color: tone; show: isVideo }
+        }
+        group { show: kind == 1
+            box { from: WIN_X, WIN_Y; size: WIN_WIDTH, WIN_HEIGHT; corner: FIG_IN_RADIUS; color: ring; show: not isVideo }
+            box { from: WIN_X, WIN_Y; size: WIN_WIDTH, WIN_HEIGHT; corner: FIG_IN_RADIUS; stroke: FIG_LINE; color: tone }
+            box { from: WIN_X, WIN_Y + WIN_BAR - FIG_LINE / 2; size: WIN_WIDTH, FIG_LINE; color: tone }
+            ellipse { at: wcx, wcy; radius: REC_DOT_RADIUS; color: tone; show: isVideo }
+        }
+        group { show: screen and not isVideo
+            line { from: CORNER_IN, CORNER_IN; to: CORNER_IN + CORNER_LEN, CORNER_IN; width: FIG_LINE; color: ink }
+            line { from: CORNER_IN, CORNER_IN; to: CORNER_IN, CORNER_IN + CORNER_LEN; width: FIG_LINE; color: ink }
+            line { from: FIG_WIDTH - CORNER_IN, CORNER_IN; to: FIG_WIDTH - CORNER_IN - CORNER_LEN, CORNER_IN; width: FIG_LINE; color: ink }
+            line { from: FIG_WIDTH - CORNER_IN, CORNER_IN; to: FIG_WIDTH - CORNER_IN, CORNER_IN + CORNER_LEN; width: FIG_LINE; color: ink }
+            line { from: CORNER_IN, FIG_HEIGHT - CORNER_IN; to: CORNER_IN + CORNER_LEN, FIG_HEIGHT - CORNER_IN; width: FIG_LINE; color: ink }
+            line { from: CORNER_IN, FIG_HEIGHT - CORNER_IN; to: CORNER_IN, FIG_HEIGHT - CORNER_IN - CORNER_LEN; width: FIG_LINE; color: ink }
+            line { from: FIG_WIDTH - CORNER_IN, FIG_HEIGHT - CORNER_IN; to: FIG_WIDTH - CORNER_IN - CORNER_LEN, FIG_HEIGHT - CORNER_IN; width: FIG_LINE; color: ink }
+            line { from: FIG_WIDTH - CORNER_IN, FIG_HEIGHT - CORNER_IN; to: FIG_WIDTH - CORNER_IN, FIG_HEIGHT - CORNER_IN - CORNER_LEN; width: FIG_LINE; color: ink }
+        }
+        ellipse { at: FIG_WIDTH / 2, FIG_HEIGHT / 2; radius: REC_DOT_RADIUS_FULL; color: tone; show: screen and isVideo }
+    }
+
+    //  Tile of a capture mode, like a mode card of Battery (ModeCard): on the left the drawing
+    //  (ShotFigure, scaled by TILE_FIG_SCALE), on the right the name and below it the shortcut Ctrl + Maj + `key` as chips
+    //  (green: image, red: video). Background of the action buttons (ActFace), no border; on hover, this background
+    //  alone makes a bubble (Motion.Pop) and lightens; drawing and text do not move. Emits press(kind).
+    component CaptureTile(kind: number, title: text, key: text, press: event, isVideo: bool = false, w: number = PAGE_WIDTH) {
+        prop pop = 0 ~gum
+        let tone = if(isVideo, red, green)
+        let fill = if(isVideo, chipRed, chipBackground)
+        let centerY = TILE_HEIGHT / 2
+        size: w, TILE_HEIGHT
+        Pop(pop, w / 2, centerY) {
+            ActFace(w, TILE_HEIGHT, hit.hover, hit.pressed)
+        }
+        group { move: TILE_FIG_X, centerY - FIG_HEIGHT * TILE_FIG_SCALE / 2
+            group { pivot: 0, 0; scale: TILE_FIG_SCALE, TILE_FIG_SCALE; ShotFigure(kind, tone, isVideo: isVideo) }
+        }
+        Title(title, x: TILE_TEXT_X, y: centerY - TILE_LINE_OFFSET_Y, ay: ALPHA_MID)
+        row { at: TILE_TEXT_X, centerY + TILE_LINE_OFFSET_Y; anchor: left middle; gap: TILE_KEYS_GAP
+            Chip("Ctrl", tone: tone, fill: fill)
+            Chip("Shift", tone: tone, fill: fill)
+            Chip(key, tone: tone, fill: fill)
+        }
+        zone box hit { from: 0, 0; size: w, TILE_HEIGHT; corner: RADIUS_CARD; cursor: pointer; label: title }
+        on enter hit { impulse pop POP_KICK }
+        on press hit { emit press(kind) }
+    }
+
+    //  Video setting (mock-up): title on the left, no icon, the control (slot) on the right,
+    //  centered on the row; a rule below, except `isLast`.
+    component CaptureOption(title: text, isLast: bool = false, w: number = PAGE_WIDTH) {
+        let centerY = ROW_HEIGHT / 2
+        size: w, ROW_HEIGHT
+        Title(title, x: 0, y: centerY, ay: ALPHA_MID)
+        row { at: w, centerY; anchor: right middle; gap: SPACE_EXTRA_SMALL; align: center; children }
+        box { from: 0, ROW_HEIGHT; size: w, 1; color: line; show: not isLast }
+    }
+
+    //  Folder link, placed on the right of a Section: folder icon, path `path` and ›, discreet;
+    //  on hover, they light up (nothing grows). Emits press(arg): change the folder.
+    component FolderLink(path: text, press: event, arg: number = 0) {
+        prop hot = 0 ~settle
+        follow hot = if(hit.hover, 1, 0)
+        let tone = mix(dim, ink, hot)
+        size: face.width, face.height
+        row face { gap: SPACE_SMALL; align: center
+            Glyph(Icons.folder, sz: ICON_SMALL, tone: tone)
+            Small(path, tone: tone)
+            Glyph(Icons.chevron, sz: ICON_SMALL, tone: tone)
+        }
+        zone box hit { from: -FOLDER_HIT_PAD, -FOLDER_HIT_PAD; size: face.width + 2 * FOLDER_HIT_PAD, face.height + 2 * FOLDER_HIT_PAD; corner: RADIUS_CTL; cursor: pointer; label: "Change the folder" }
+        on press hit { emit press(arg) }
+    }
+
+    //  Title over a detail in the tile of a capture, both from `x` and cut at `w`; `hasSub` false: the title alone.
+    component ShotLines(title: text, sub: text, x: number, w: number, subTone: color = dim, hasSub: bool = true) {
+        Title(title, x: x, y: HOME_TILE_HEIGHT / 2 - SHOT_TITLE_RISE, ay: ALPHA_MID, w: w)
+        Small(sub, tone: subTone, x: x, y: HOME_TILE_HEIGHT / 2 + SHOT_DETAIL_DROP, ay: ALPHA_MID, w: w) { show: hasSub }
+    }
+
+    //  Tile of a capture, on home, one line: thumbnail `thumb` (▶ on a video), title over a detail (`detail`:
+    //  image size or stored file; `time`: duration of a video), then the buttons. Waiting: "ENREGISTRER",
+    //  "COPIER" (✓ / ✕ marks `save_mark`, `copy_mark`), "MODIFIER" (emits `edit`) and ✕ (emits `on_close`,
+    //  discard); `isEditing`: edit pending. `isMontage`: the background fills up to `progress` (below 0:
+    //  full) and only "ARRÊTER" (emits `stop`). `isSaved`: stored video, "DOSSIER" (`folder`), "COPIER"
+    //  (`copySaved`, mark `saved_mark`) and ✕. Image waiting: a click elsewhere on the tile emits `edit`
+    //  too; on hover, the background alone makes a bubble.
+    component ShotTile(thumb: image, isVideo: bool, isEditing: bool, isMontage: bool, isSaved: bool, progress: number,
+                       detail: text, time: text, save: event, copy: event, edit: event, stop: event, folder: event,
+                       copySaved: event, on_close: event, save_mark: number = 0, copy_mark: number = 0,
+                       saved_mark: number = 0, w: number = PAGE_WIDTH) {
+        prop pop = 0 ~gum
+        let inset = (HOME_TILE_HEIGHT - SHOT_THUMB_HEIGHT) / 2
+        let textX = inset + SHOT_THUMB_WIDTH + SPACE_LARGE
+        let buttonY = (HOME_TILE_HEIGHT - CTL_HEIGHT) / 2
+        let xX = w - inset - SHOT_X_WIDTH
+        let editX = xX - SPACE_SMALL - SHOT_EDIT_WIDTH
+        let copyX = editX - SPACE_SMALL - SHOT_COPY_WIDTH
+        let saveX = copyX - SPACE_SMALL - SHOT_SAVE_WIDTH
+        let savedCopyX = xX - SPACE_SMALL - SHOT_COPY_WIDTH
+        let folderX = savedCopyX - SPACE_SMALL - SHOT_FOLDER_WIDTH
+        let stopX = w - inset - SHOT_STOP_WIDTH
+        let textWidth = if(isMontage, stopX, if(isSaved, folderX, saveX)) - SPACE_SMALL - textX
+        let percent = if(progress < 0, PERCENT_FULL, progress)
+        let isWaiting = not isMontage and not isSaved
+        size: w, HOME_TILE_HEIGHT
+        Pop(pop, w / 2, HOME_TILE_HEIGHT / 2) {
+            box { from: 0, 0; size: w, HOME_TILE_HEIGHT; corner: RADIUS_CARD; color: card }
+            group { show: isMontage
+                clip box { from: 0, 0; size: w, HOME_TILE_HEIGHT; corner: RADIUS_CARD }
+                box { from: 0, 0; size: w * percent / PERCENT_FULL, HOME_TILE_HEIGHT; color: mix(card, green, SHOT_FILL_MIX) }
+            }
+        }
+        //  Before the buttons: the press goes to the last declared zone, so they keep theirs.
+        zone box whole_tile { from: 0, 0; size: w, HOME_TILE_HEIGHT; corner: RADIUS_CARD; cursor: pointer; label: "Edit image"; active: isWaiting and not isVideo }
+        on enter whole_tile { impulse pop POP_ROW_KICK }
+        on press whole_tile { emit edit }
+        group {
+            clip box { from: inset, inset; size: SHOT_THUMB_WIDTH, SHOT_THUMB_HEIGHT; corner: RADIUS_CTL }
+            image thumb { at: inset, inset; size: SHOT_THUMB_WIDTH, SHOT_THUMB_HEIGHT; fit: cover }
+        }
+        group { show: isVideo
+            ShadedGlyph(Icons.play, sz: ICON_MEDIUM, tone: ink, x: inset + SHOT_THUMB_WIDTH / 2, y: inset + SHOT_THUMB_HEIGHT / 2,
+                        ax: ALPHA_MID, ay: ALPHA_MID)
+        }
+        ShotLines("Screenshot", detail, textX, textWidth) { show: isWaiting and not isEditing and not isVideo }
+        ShotLines("Video", time, textX, textWidth) { show: isWaiting and isVideo }
+        ShotLines("Screenshot being edited", detail, textX, textWidth, hasSub: not isVideo) { show: isWaiting and isEditing }
+        ShotLines("Montage {percent} %", "Video", textX, textWidth, subTone: ink) { show: isMontage }
+        ShotLines("Video saved", detail, textX, textWidth) { show: isSaved }
+        group { show: not isMontage
+            group { move: xX, (HOME_TILE_HEIGHT - SHOT_X_WIDTH) / 2
+                IconButton(Icons.close, on_close, w: SHOT_X_WIDTH, h: SHOT_X_WIDTH)
+            }
+        }
+        group { show: isWaiting
+            group { move: saveX, buttonY
+                Button("SAVE", save, w: SHOT_SAVE_WIDTH, mark: save_mark)
+            }
+            group { move: copyX, buttonY
+                Button("COPY", copy, w: SHOT_COPY_WIDTH, mark: copy_mark)
+            }
+            group { move: editX, buttonY
+                Button("EDIT", edit, w: SHOT_EDIT_WIDTH)
+            }
+        }
+        group { show: isMontage
+            group { move: stopX, buttonY
+                Button("STOP", stop, w: SHOT_STOP_WIDTH)
+            }
+        }
+        group { show: isSaved
+            group { move: folderX, buttonY
+                Button("FOLDER", folder, w: SHOT_FOLDER_WIDTH)
+            }
+            group { move: savedCopyX, buttonY
+                Button("COPY", copySaved, w: SHOT_COPY_WIDTH, tone: green, fg: background, mark: saved_mark)
+            }
+        }
+    }
+
+    //  Content of the drop of the folded pill, centered on 0, 0. `isRing`: a montage, a ring that fills up
+    //  to `progress` percent (below 0: full) around ▶, ✓ once `isDone`; else the record dot (`beat`).
+    component JobBubble(isRing: bool, progress: number, isDone: bool, beat: number) {
+        let part = if(isDone or progress < 0, 1, progress / PERCENT_FULL)
+        group { show: not isRing
+            ellipse { at: 0, 0; radius: JOB_DOT_RADIUS; color: red; opacity: beat }
+        }
+        group { show: isRing
+            arc { at: 0, 0; radius: JOB_RING_RADIUS; span: JOB_TURN * 1deg; width: JOB_RING_WIDTH; color: line }
+            //  `rotate`: the arc is centered on its angle, this one starts at the top.
+            arc { at: 0, 0; radius: JOB_RING_RADIUS; span: part * JOB_TURN * 1deg; rotate: part * JOB_TURN / 2 * 1deg
+                  width: JOB_RING_WIDTH; color: green; show: part > ALPHA_EPS }
+            group { show: not isDone
+                Glyph(Icons.play, sz: ICON_SMALL, tone: ink, x: 0, y: 0, ax: ALPHA_MID, ay: ALPHA_MID)
+            }
+            group { show: isDone
+                Glyph(Icons.check, sz: ICON_SMALL, tone: green, x: 0, y: 0, ax: ALPHA_MID, ay: ALPHA_MID)
+            }
+        }
+    }
+
+    //  Tile of a running film, at the top of home (mock-up A): on its background, on the left a red dot
+    //  that beats (`beat`, opacity 0..1), its glow, three fixed rings and waves; "● REC", the duration `time`
+    //  (Title role, like the title of the player), the settings `sub` below; in the middle bars that follow `level` (level of the
+    //  recorded sound, 0 = flat); on the right ■ "ARRÊTER", which emits `stop` (inert if `isLive` is false).
+    component RecordingTile(time: text, sub: text, level: number, beat: number, isLive: bool, stop: event, w: number = PAGE_WIDTH) {
+        let REC_PAD = SPACE_XXL                // margins and gaps: those of the player card
+        let REC_SPOT = 36                   // room for the dot and its rings
+        let REC_CORE_RADIUS = 6                  // the dot
+        let REC_CORE_GLOW = 8               // its own glow
+        let REC_CORE_GLOW_ALPHA = 70%
+        let REC_HALO_RADIUS = 44                 // red glow of the background, centered on the dot
+        let REC_HALO_ALPHA = 28%
+        let REC_RING_ALPHA = 55%                // fixed rings (radii 10, 14, 18), paler and paler
+        let REC_RING_SECOND = 28%
+        let REC_RING_THIRD = 12%
+        let REC_RING_STEP = 4
+        let REC_RING_IN = 10
+        let REC_RIM = 1
+        let REC_REACH = 12                  // reach of the waves: from the dot to the last ring
+        let REC_TEXT_WIDTH = 170                // column of the text (the subtitle is cut there)
+        let REC_MARK_GAP = SPACE_EXTRA_SMALL            // from the small ● to "REC"
+        let REC_MARK_RADIUS = 2.5
+        let REC_LABEL_Y = 16                // middles of the three lines of text
+        let REC_TIME_Y = 34
+        let REC_SUB_Y = 52
+        let REC_BARS = 22                   // bars of the level
+        let REC_BAR_WIDTH = 2
+        let REC_BAR_GAP = 3
+        let REC_BAR_MIN = 2                 // height of a bar in silence
+        let REC_BAR_SCALE = 0.6             // heights of the pattern (mock-up) scaled down to the tile
+        let REC_BAR_ALPHA = 80%
+        let REC_STOP_LABEL_WIDTH = 64                // room of "ARRÊTER" in the button
+        prop levelSmooth = 0 ~settle
+        follow levelSmooth = clamp(level, 0, 1)
+        let centerY = HOME_TILE_HEIGHT / 2
+        let centerX = REC_PAD + REC_SPOT / 2
+        let textX = REC_PAD + REC_SPOT + REC_PAD
+        let stopX = w - REC_PAD - CTL_HEIGHT - REC_STOP_LABEL_WIDTH
+        let midX = textX + REC_TEXT_WIDTH + REC_PAD
+        let barsWidth = REC_BARS * REC_BAR_WIDTH + (REC_BARS - 1) * REC_BAR_GAP
+        let barsX = midX + (stopX - REC_PAD - midX - barsWidth) / 2
+        size: w, HOME_TILE_HEIGHT
+        box { from: 0, 0; size: w, HOME_TILE_HEIGHT; corner: RADIUS_CARD; color: card }
+        group { mask: radial centerX, centerY radius 0 to REC_HALO_RADIUS
+            box { from: 0, 0; size: w, HOME_TILE_HEIGHT; corner: RADIUS_CARD; color: red; opacity: REC_HALO_ALPHA * mix(1 / 2, 1, beat) }
+        }
+        Rings(centerX, centerY, red, REC_RING_IN, REC_RING_STEP, REC_RING_ALPHA, REC_RING_SECOND, REC_RING_THIRD, rim: REC_RIM)
+        Sonar(isLive, centerX, centerY, red, r0: REC_CORE_RADIUS, reach: REC_REACH)
+        group { glow: REC_CORE_GLOW, REC_CORE_GLOW_ALPHA, red
+            ellipse { at: centerX, centerY; radius: REC_CORE_RADIUS; color: red; opacity: mix(1 / 2, 1, beat) }
+        }
+        ellipse { at: textX + REC_MARK_RADIUS, REC_LABEL_Y; radius: REC_MARK_RADIUS; color: red }
+        Label("REC", tone: red, x: textX + 2 * REC_MARK_RADIUS + REC_MARK_GAP, y: REC_LABEL_Y, ay: ALPHA_MID)
+        Title(time, wt: WEIGHT_BOLD, x: textX, y: REC_TIME_Y, ay: ALPHA_MID)
+        Small(sub, x: textX, y: REC_SUB_Y, ay: ALPHA_MID, w: REC_TEXT_WIDTH)
+        repeat i in 0..REC_BARS {
+            let shape = pick(i, 8, 14, 22, 30, 18, 26, 34, 20, 12, 24, 32, 16, 10, 20, 28, 14, 8, 18, 24, 12, 6, 10)
+            let barHeight = max(REC_BAR_MIN, shape * REC_BAR_SCALE * levelSmooth)
+            box { from: barsX + i * (REC_BAR_WIDTH + REC_BAR_GAP), centerY - barHeight / 2; size: REC_BAR_WIDTH, barHeight; corner: REC_BAR_WIDTH / 2
+                  color: red; opacity: REC_BAR_ALPHA }
+        }
+        group { move: stopX, centerY - CTL_HEIGHT / 2
+            ActIcon(Icons.stop, stop, w: CTL_HEIGHT, glyph: ICON_SMALL, tone: red, fore: red, isEnabled: isLive,
+                    label: "STOP", lw: REC_STOP_LABEL_WIDTH, isLabelInk: true)
+        }
+    }
+
+    //  Color swatch of the image editor: a full disc `tone`, with a light ring around it if `on`
+    //  (the chosen color). On hover, the disc makes a bubble (Motion.Pop). Emits pick(arg). `r`: radius of the disc (the
+    //  three drawing widths are swatches of growing size). `veil`: opacity of the disc
+    //  (TextSizeDot makes of it a discreet background under its "A").
+    component ColorDot(tone: color, isOn: bool, pick: event, arg: number = 0, r: number = COLOR_DOT_RADIUS, veil: number = 1) {
+        prop pop = 0 ~gum
+        size: SWATCH_HIT, SWATCH_HIT
+        Pop(pop, SWATCH_HIT / 2, SWATCH_HIT / 2) {
+            ellipse { at: SWATCH_HIT / 2, SWATCH_HIT / 2; radius: r; color: tone; opacity: veil }
+        }
+        ellipse { at: SWATCH_HIT / 2, SWATCH_HIT / 2; radius: COLOR_DOT_RING_RADIUS; stroke: EDGE_WIDTH; color: ink; show: isOn }
+        zone box hit { from: 0, 0; size: SWATCH_HIT, SWATCH_HIT; corner: SWATCH_HIT / 2; cursor: pointer }
+        on enter hit { impulse pop POP_KICK }
+        on press hit { emit pick(arg) }
+    }
+
+    //  Row of the five colors of the editor (ColorDot, COLOR_RED… COLOR_WHITE); `on`: rank of the chosen color.
+    //  Emits pick(rank). Toolbar and editing bubble.
+    component ColorRow(on: number, pick: event) {
+        size: COLORS_COUNT * SWATCH_HIT, SWATCH_HIT
+        row { gap: 0
+            ColorDot(COLOR_RED, on == 0, pick, arg: 0)
+            ColorDot(COLOR_YELLOW, on == COLOR_YELLOW_INDEX, pick, arg: COLOR_YELLOW_INDEX)
+            ColorDot(COLOR_GREEN, on == COLOR_GREEN_INDEX, pick, arg: COLOR_GREEN_INDEX)
+            ColorDot(COLOR_BLUE, on == COLOR_BLUE_INDEX, pick, arg: COLOR_BLUE_INDEX)
+            ColorDot(COLOR_WHITE, on == COLOR_WHITE_INDEX, pick, arg: COLOR_WHITE_INDEX)
+        }
+    }
+
+    //  Row of the three drawing widths (ColorDot `ink` of growing size); `on`: rank of the chosen
+    //  width. Emits pick(rank). Toolbar and editing bubble.
+    component WidthRow(on: number, pick: event) {
+        size: WIDTHS_COUNT * SWATCH_HIT, SWATCH_HIT
+        row { gap: 0
+            ColorDot(ink, on == 0, pick, arg: 0, r: DOT_RADIUS_0)
+            ColorDot(ink, on == 1, pick, arg: 1, r: DOT_RADIUS_1)
+            ColorDot(ink, on == 2, pick, arg: 2, r: DOT_RADIUS_2)
+        }
+    }
+
+    //  Rectangle or arrow of the image editor, from (x0, y0) to (x1, y1): the same for the one being dragged and
+    //  for those waiting for their draft; `width`: stroke thickness, in preview px.
+    component EditShape(x0: number, y0: number, x1: number, y1: number, hasArrow: bool, tone: color, width: number) {
+        let HEAD_LENGTH = 18                         // head of the arrow: length…
+        let HEAD_FACTOR = 0.6                        // …half width, as a share of the length
+        let adx = x1 - x0
+        let ady = y1 - y0
+        let alen = max(sqrt(adx * adx + ady * ady), 1)
+        let headBaseX = x1 - HEAD_LENGTH * adx / alen       // base of the head
+        let headBaseY = y1 - HEAD_LENGTH * ady / alen
+        let headHalfX = -HEAD_LENGTH * HEAD_FACTOR * ady / alen  // half base, perpendicular to the line
+        let headHalfY = HEAD_LENGTH * HEAD_FACTOR * adx / alen
+        box { from: min(x0, x1), min(y0, y1); size: abs(x1 - x0), abs(y1 - y0); stroke: width; color: tone; show: not hasArrow }
+        group { show: hasArrow
+            path { stroke: width; color: tone; move x0, y0; line headBaseX, headBaseY }
+            path { color: tone; move headBaseX + headHalfX, headBaseY + headHalfY; line x1, y1; line headBaseX - headHalfX, headBaseY - headHalfY; close }
+        }
+    }
+
+    //  Released rectangle or arrow `s` (model captureEditShapes), `k` preview px per image px.
+    component PendingShape(s: record, k: number) {
+        EditShape(s.x0, s.y0, s.x1, s.y1, s.isArrow, pick(s.tone, COLOR_RED, COLOR_YELLOW, COLOR_GREEN, COLOR_BLUE, COLOR_WHITE), pick(s.width, STROKE_WIDTH_0, STROKE_WIDTH_1, STROKE_WIDTH_2) * k)
+    }
+
+    //  Bubble of an editor comment, with the measures of bin/capture (image px: TEXT_PT, TEXT_PAD, BUBBLE),
+    //  placed at (0, 0).
+    component NoteBubble(value: text, tone: color) {
+        let TEXT_PAD_X = 12             // TEXT_PAD of bin/capture
+        let TEXT_PAD_Y = 8
+        let TEXT_ROUND = 10
+        column m { Txt(value, sz: TEXT_POINTS_1, wt: WEIGHT_BOLD, typeFamily: Theme.captureFont, fade: 0) }
+        box { from: 0, 0; size: m.width + 2 * TEXT_PAD_X, m.height + 2 * TEXT_PAD_Y; corner: TEXT_ROUND; color: NOTE_BACKGROUND; opacity: NOTE_ALPHA }
+        Txt(value, sz: TEXT_POINTS_1, wt: WEIGHT_BOLD, tone: tone, x: TEXT_PAD_X, y: TEXT_PAD_Y, typeFamily: Theme.captureFont)
+    }
+
+    //  Text size of a comment (editing bubble of the editor): an "A" at the reduced size `pt`, in
+    //  the box of a ColorDot (discreet background, which bounces on hover), with a ring around it if `isOn`. Emits pick(arg).
+    component TextSizeDot(pt: number, isOn: bool, pick: event, arg: number) {
+        size: SWATCH_HIT, SWATCH_HIT
+        ColorDot(ink, isOn, pick, arg: arg, r: COLOR_DOT_RING_RADIUS, veil: ALPHA_GHOST)
+        group { move: SWATCH_HIT / 2, SWATCH_HIT / 2
+            group { scale: pt / TEXT_POINTS_2, pt / TEXT_POINTS_2
+                Glyph("A", sz: ICON_LARGE, tone: ink, ax: ALPHA_MID, ay: ALPHA_MID)
+            }
+        }
+    }
+
+    //  Tool of the image editor: ActIcon icon + label, as wide as its measured label; `isOn`: active tool
+    //  (green frame and tint); `isEnabled` false: greyed, inert. Emits pick(arg).
+    component EditTool(icon: text, label: text, pick: event, arg: number, isOn: bool, isEnabled: bool = true) {
+        column m { Body(label, fade: 0) }
+        size: CTL_HEIGHT + m.width + TOOL_PAD, CTL_HEIGHT
+        ActIcon(icon, pick, w: CTL_HEIGHT, arg: arg, label: label, lw: m.width + TOOL_PAD, isEnabled: isEnabled,
+                isChosen: isOn, fore: if(isOn, green, ink))
+    }
+}

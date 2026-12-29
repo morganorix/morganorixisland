@@ -1,0 +1,20 @@
+#!/bin/sh
+# Cuts (sound stays on the phone) or restores (sound goes through the PC) one profile of a Bluetooth device:
+#   calls: calls (hands-free HFP, UUID 111f); music is left alone;
+#   media: media (A2DP source, UUID 110a); calls are left alone.
+# Usage: bluetooth-profile calls|media <address XX:XX:XX:XX:XX:XX> off|on        (src/Controller/Sound.luau)
+set -u
+LC_ALL=C; export LC_ALL
+. "$(dirname "$0")/lib/bluetooth-addr.sh"
+case "${1:-}" in
+    calls) uuid=0000111f-0000-1000-8000-00805f9b34fb ;;
+    media) uuid=0000110a-0000-1000-8000-00805f9b34fb ;;
+    *) echo "bluetooth-profile : calls ou media" >&2; exit 2 ;;
+esac
+bluetooth_addr bluetooth-profile "${2:-}"
+case "${3:-}" in
+    off) verb=disconnect ;;
+    on)  verb=connect ;;
+    *) echo "bluetooth-profile : off ou on" >&2; exit 2 ;;
+esac
+exec timeout 10 bluetoothctl "$verb" "$2" "$uuid"

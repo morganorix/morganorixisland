@@ -1,0 +1,9 @@
+#!/bin/sh
+# BlueZ record of a device (bluetoothctl info), to guess its kind when the `bluetooth` service
+# gives no icon (src/Controller/Bluetooth.luau: Bluetooth.kindFromInfo).
+# Usage: bluetooth-kind <address XX:XX:XX:XX:XX:XX>
+set -u
+LC_ALL=C; export LC_ALL
+. "$(dirname "$0")/lib/bluetooth-addr.sh"
+bluetooth_addr bluetooth-kind "${1:-}"
+exec timeout 5 bluetoothctl info "$1"

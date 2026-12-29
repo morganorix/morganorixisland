@@ -1,0 +1,33 @@
+// Schema of a link (wifi, VPN, Bluetooth), included in each link `model` of menu.plm.
+// Mirror of Links.FIELDS (src/Core/Support/Links.luau): names and defaults compared by pleamar-lint.
+part LinkFields {
+    key: text
+    name: text
+    sub: text
+    state: number = 0
+    icon: number = 9
+    strength: number = -1
+    chip: text
+    hasChip: bool = false
+    opt: text
+    isOptOn: bool = false
+    hasOpt: bool = false
+    canOpen: bool = false             // the card opens a sub-page (click on the card)
+    hasFold: bool = false
+    isUnfolded: bool = false
+    act: text
+    isActOn: bool = true
+    canForget: bool = false
+    isLeaving: bool = false
+    isVanishing: bool = false          // leaving one still disappearing: keeps its place in the list
+    isAsking: bool = false
+    ask: number = 0                 // pairing question without a field (Links.ASK)
+    uid: number = 0
+    isFresh: bool = false
+    hasMoved: bool = false
+    isUp: bool = false
+    place: number = 0
+    keys: text
+    vals: text
+    rows: number = 0
+}

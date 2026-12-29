@@ -1,0 +1,74 @@
+part PageWifiNetwork {
+    // Page of one saved wifi network: its options and its IP settings.
+    page wifiNetwork "Wifi network" {
+        let IP_ROWS_HEIGHT = 3 * ROW_HEIGHT + 2 * GAP                     // address, mask, gateway
+        let WNET_ADDR = 0                                         // index of the box before the 1st of each row in wnetFocus (menu.plm)
+        let WNET_MASK = 4
+        let WNET_GATEWAY = 8
+        let WNET_DNS = 12
+        let WNET_ALT = 16
+        let DNS_ROWS_HEIGHT = 2 * ROW_HEIGHT + GAP                        // DNS 1 and DNS 2
+        let ipShown = not isWnetDhcp or wnetIpAlive > 0.5
+        let dnsShown = not isWnetDnsAuto or wnetDnsAlive > 0.5
+        let DNS_SERVERS_WIDTH = PAGE_WIDTH * 0.5
+        let isWnetSeen = open and view == wifiNetwork
+        column pg_wifi_network { at: PAGE_X, PAGE_Y
+            Page(wnetName, navigateBack) {
+                column { gap: GAP
+                    Section("IP")
+                    //  Fixed IP: the three fields bloom below as a bubble; automatic, they disappear
+                    //  (Motion.Vanish, like the night light). The gap follows their real place.
+                    column { gap: if(ipShown, GAP * clamp(wnetIpRow.height / IP_ROWS_HEIGHT, 0, 1), 0)
+                        SwitchRow(Icons.network, "Automatic IP", "Set by the network", isWnetDhcp, wnetIpSwitch,
+                                  isWaiting: isWnetWaiting, isSeen: isWnetSeen, waitCount: 1, isEnabled: isWnetLoaded)
+                        column wnetIpRow { show: ipShown
+                            Vanish(not isWnetDhcp, PAGE_WIDTH, IP_ROWS_HEIGHT, card, corner: RADIUS_CARD,
+                                  uid: if(isWnetDhcp, 0, 1), isFresh: not isWnetDhcp) {
+                                whole {
+                                    column { gap: GAP
+                                        FieldRow(Icons.laptop, "Address", isGlowing: true, isBad: isWnetAddrBad) {
+                                            IpRow(wnetFocus, WNET_ADDR, wnetAddrFirst, wnetAddrSecond, wnetAddrThird, wnetAddrFourth, "192", "168", "1", "20", "Address", wnetPick, wnetIpTyped)
+                                        }
+                                        FieldRow(Icons.cube, "Netmask", isGlowing: true, isBad: isWnetMaskBad) {
+                                            IpRow(wnetFocus, WNET_MASK, wnetMaskFirst, wnetMaskSecond, wnetMaskThird, wnetMaskFourth, "255", "255", "255", "0", "Netmask", wnetPick, wnetIpTyped)
+                                        }
+                                        FieldRow(Icons.router, "Gateway", isGlowing: true, isBad: isWnetGatewayBad) {
+                                            IpRow(wnetFocus, WNET_GATEWAY, wnetGatewayFirst, wnetGatewaySecond, wnetGatewayThird, wnetGatewayFourth, "192", "168", "1", "1", "Gateway", wnetPick, wnetIpTyped)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Section("DNS")
+                    column { show: isWnetDnsPc
+                        FieldRow(Icons.globe, "Managed by this PC") {
+                            column { size: DNS_SERVERS_WIDTH, CTL_HEIGHT
+                                Body(wnetDnsPc, tone: ink, x: DNS_SERVERS_WIDTH, y: CTL_HEIGHT / 2, ax: ALPHA_END, ay: ALPHA_MID, w: DNS_SERVERS_WIDTH)
+                            }
+                        }
+                    }
+                    column { show: not isWnetDnsPc; gap: if(dnsShown, GAP * clamp(wnetDnsRow.height / DNS_ROWS_HEIGHT, 0, 1), 0)
+                        SwitchRow(Icons.globe, "Automatic DNS", "Set by the network", isWnetDnsAuto, wnetDnsSwitch,
+                                  isWaiting: isWnetWaiting, isSeen: isWnetSeen, waitCount: 1, isEnabled: isWnetLoaded)
+                        column wnetDnsRow { show: dnsShown
+                            Vanish(not isWnetDnsAuto, PAGE_WIDTH, DNS_ROWS_HEIGHT, card, corner: RADIUS_CARD,
+                                  uid: if(isWnetDnsAuto, 0, 1), isFresh: not isWnetDnsAuto) {
+                                whole {
+                                    column { gap: GAP
+                                        FieldRow(Icons.server, "DNS 1", isGlowing: true, isBad: isWnetDnsBad) {
+                                            IpRow(wnetFocus, WNET_DNS, wnetDnsFirst, wnetDnsSecond, wnetDnsThird, wnetDnsFourth, "1", "1", "1", "1", "DNS 1", wnetPick, wnetDnsTyped)
+                                        }
+                                        FieldRow(Icons.server, "DNS 2", isGlowing: true, isBad: isWnetAltBad) {
+                                            IpRow(wnetFocus, WNET_ALT, wnetAltFirst, wnetAltSecond, wnetAltThird, wnetAltFourth, "9", "9", "9", "9", "DNS 2", wnetPick, wnetDnsTyped)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

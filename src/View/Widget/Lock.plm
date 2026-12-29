@@ -1,0 +1,220 @@
+// Lock screen pieces (lock.plm): landscape, password bubble, countdown, session buttons and opening.
+// They read no scene state: everything comes as parameters.
+// The bubble is told by its place from the screen centre (`bubbleX`, `bubbleY`, reference units): the photo
+// and the hour slide against it. `screenW × screenH` (the largest monitor) is centred on the surface box
+// `w × h`, so every monitor is covered.
+
+import "../Theme/Tokens.plm"
+import "../Theme/Type.plm"
+import "../Theme/Icons.plm"
+import "../Theme/Motion.plm"
+
+library Lock {
+    let COUNT_BASE = 10
+    shader lock_frame = file "../../../assets/shaders/lock-frame.wgsl"
+    shader lock_push = file "../../../assets/shaders/lock-push.wgsl"
+    shader lock_bubble = file "../../../assets/shaders/lock-bubble.wgsl"
+    shader lock_buttons = file "../../../assets/shaders/lock-buttons.wgsl"
+    shader lock_opening = file "../../../assets/shaders/lock-opening.wgsl"
+
+    // The plain backdrop, then the wallpaper `photo` covering it, then its dim and dark frame: a veil (shader
+    // `lock_frame`) rather than an effect on the photo, so that only what moves is painted again. The backdrop
+    // goes once the photo is whole (`shown` 1).
+    // At rest the photo is enlarged around the screen centre; the frame stays on the screen.
+    // `shown`: fade in of the photo; `leaving` 0..1 gives the photo back intact (1).
+    component LockBackdrop(w: number, h: number, screenW: number, screenH: number, photo: image,
+                           shown: number, leaving: number = 0, bubbleX: number = 0, bubbleY: number = 0) {
+        size: w, h
+        let left = 0.5 * (w - screenW)
+        let top = 0.5 * (h - screenH)
+        let screenScale = min(screenW / LOCK_REF_WIDTH, screenH / LOCK_REF_HEIGHT)
+        // by how much the photo is enlarged beyond the screen (0.16: 16 % larger), none once leaving
+        let zoom = LOCK_PHOTO_ZOOM * (1 - clamp(leaving, 0, 1))
+        // the photo slides against the bubble, less than what the enlargement hides beyond the edges, by steps
+        // so that it is painted again only when it has really moved
+        let slideX = round(-bubbleX * LOCK_SLIDE_X * screenScale * (1 - clamp(leaving, 0, 1)) / LOCK_PHOTO_STEP) * LOCK_PHOTO_STEP
+        let slideY = round(-bubbleY * LOCK_SLIDE_Y * screenScale * (1 - clamp(leaving, 0, 1)) / LOCK_PHOTO_STEP) * LOCK_PHOTO_STEP
+        box { from: left, top; size: screenW, screenH; color: background; show: shown < 1 }
+        image photo { at: left - 0.5 * zoom * screenW + slideX, top - 0.5 * zoom * screenH + slideY
+                      size: screenW * (1 + zoom), screenH * (1 + zoom); fit: cover; opacity: shown }
+        shader lock_frame {
+            at: left, top
+            size: screenW, screenH
+            values: LOCK_FRAME_RADIUS * screenScale, LOCK_FRAME_IN * screenScale, LOCK_FRAME_OUT * screenScale, LOCK_FRAME_SHADE, LOCK_PHOTO_LIGHT, leaving, shown
+            colors: background
+            show: shown > 0 and leaving < 1
+        }
+    }
+
+    // The hour over the date, placed on the reference screen (LOCK_REF_*) centred on the screen; the bubble
+    // pushes their letters away as it passes (shader `lock_push`, on their zone only, and only while close
+    // enough to move a letter by LOCK_PUSH_MIN pixels).
+    // `wrongShown` 0..1: the date fades out, then the refusal message fades in at its place.
+    // `leaving` 0..1: hour and date fade out, gone at LOCK_CLOCK_GONE. `age`: seconds since the bubble burst,
+    // after which the pushed letters swing back to their place.
+    component LockClock(w: number, h: number, screenW: number, screenH: number, hourText: text, dateText: text,
+                        bubbleX: number = 0, bubbleY: number = 0, shakeX: number = 0, shakeY: number = 0,
+                        radius: number = 0, wrongShown: number = 0, leaving: number = 0,
+                        age: number = 0) {
+        size: w, h
+        let screenScale = min(screenW / LOCK_REF_WIDTH, screenH / LOCK_REF_HEIGHT)
+        let top = 0.5 * (h - LOCK_REF_HEIGHT * screenScale)
+        let slideX = -bubbleX * LOCK_SLIDE_X * LOCK_SLIDE_CLOCK
+        let slideY = -bubbleY * LOCK_SLIDE_Y * LOCK_SLIDE_CLOCK
+        let x = 0.5 * w + slideX * screenScale
+        let y = top + slideY * screenScale
+        let dateBase = y + LOCK_DATE_BASE * screenScale
+        let zoneLeft = x - 0.5 * LOCK_PUSH_WIDTH * screenScale
+        let zoneTop = y + LOCK_PUSH_TOP * screenScale
+        // how far the bubble is from the letters (units), and how far it pushes the nearest one (px)
+        let gapX = max(abs(bubbleX + shakeX - slideX) - LOCK_TEXT_HALF_WIDTH, 0)
+        let gapY = max(abs(bubbleY + shakeY - slideY - 0.5 * (LOCK_TEXT_TOP + LOCK_TEXT_BOTTOM - LOCK_REF_HEIGHT)) - 0.5 * (LOCK_TEXT_BOTTOM - LOCK_TEXT_TOP), 0)
+        let share = LOCK_PUSH_SHARE * exp(-LOCK_REBOUND_DECAY * age) * cos(LOCK_REBOUND_TURN * age)
+        let push = radius * share * smooth(LOCK_PUSH_FROM, LOCK_PUSH_FROM + LOCK_PUSH_SPAN, radius) * exp(-max(length(gapX, gapY) - radius, 0) / LOCK_PUSH_FADE) * screenScale
+        group {
+            opacity: 1 - smooth(0, LOCK_CLOCK_GONE, leaving)
+            shader: lock_push, 0.5 * w + (bubbleX + shakeX) * screenScale - zoneLeft, 0.5 * h + (bubbleY + shakeY) * screenScale - zoneTop, radius, screenScale, share, LOCK_PUSH_FROM, LOCK_PUSH_SPAN, LOCK_PUSH_FADE while abs(push) >= LOCK_PUSH_MIN
+            // The box of a group is what it holds, and nothing fully clear counts: this one, too faint to be
+            // seen (the engine drops 0.001 and less), makes it the zone, where `lock_push` places the bubble.
+            box { from: zoneLeft, zoneTop; size: LOCK_PUSH_WIDTH * screenScale, LOCK_PUSH_HEIGHT * screenScale; color: background; opacity: LOCK_HELD_BOX }
+            LockHour(hourText, x: x, base: y + LOCK_HOUR_BASE * screenScale, screenScale: screenScale)
+            LockDate(dateText, x: x, base: dateBase, screenScale: screenScale, fade: max(0, 1 - 2 * wrongShown))
+            LockDate("Incorrect password", x: x, base: dateBase, screenScale: screenScale, fade: max(0, 2 * wrongShown - 1))
+        }
+    }
+
+    // The digit of `value` worth `worth` (1, 10, 100…) as a character centred on (`x`, `y`), `sz` in pixels;
+    // nothing above the first digit of `value` (the digit of 1 is always there).
+    component LockDigit(value: number, worth: number, sz: number, x: number, y: number) {
+        group { show: max(value, 1) >= worth
+            LockText("{floor(value / worth) - COUNT_BASE * floor(value / (worth * COUNT_BASE))}", sz, x, y, LOCK_INK_ALPHA)
+        }
+    }
+
+    // The seconds left before a blocked account may try again, centred in the bubble: one cell per digit, so
+    // that nothing moves as they change, smaller when there are many. Nothing for 0. `shown` 0..1.
+    component LockCountdown(w: number, h: number, screenW: number, screenH: number, bubbleX: number, bubbleY: number,
+                            seconds: number, shown: number) {
+        size: w, h
+        let screenScale = min(screenW / LOCK_REF_WIDTH, screenH / LOCK_REF_HEIGHT)
+        let value = clamp(round(seconds), 0, LOCK_COUNT_MAX)
+        // worth of each digit, from the second one
+        let HUNDREDS = 100
+        let THOUSANDS = 1000
+        let MYRIADS = 10000
+        let LAKHS = 100000
+        let count = 1 + if(value >= COUNT_BASE, 1, 0) + if(value >= HUNDREDS, 1, 0) + if(value >= THOUSANDS, 1, 0) + if(value >= MYRIADS, 1, 0) + if(value >= LAKHS, 1, 0)
+        let letter = min(LOCK_COUNT_SIZE, LOCK_COUNT_FIT / (count * LOCK_COUNT_CELL + LOCK_COUNT_UNIT))
+        let size = letter * screenScale
+        let cell = LOCK_COUNT_CELL * size
+        // left edge of the whole, then the centres of the digits from the last one
+        let left = 0.5 * w + bubbleX * screenScale - 0.5 * (count * cell + LOCK_COUNT_UNIT * size)
+        let ones = left + count * cell - 0.5 * cell
+        let tens = ones - cell
+        let hundreds = tens - cell
+        let thousands = hundreds - cell
+        let myriads = thousands - cell
+        let lakhs = myriads - cell
+        let y = 0.5 * h + bubbleY * screenScale
+        group { opacity: shown
+            show: seconds > 0 and shown > 0
+            LockDigit(value, 1, size, ones, y)
+            LockDigit(value, COUNT_BASE, size, tens, y)
+            LockDigit(value, HUNDREDS, size, hundreds, y)
+            LockDigit(value, THOUSANDS, size, thousands, y)
+            LockDigit(value, MYRIADS, size, myriads, y)
+            LockDigit(value, LAKHS, size, lakhs, y)
+            // the unit ends where the whole ends
+            LockText("s", size, left + count * cell + (LOCK_COUNT_UNIT - 0.5 * LOCK_COUNT_LETTER) * size, y, LOCK_INK_ALPHA)
+        }
+    }
+
+    // The bubble, drawn by shader `lock_bubble` in a square around it: soft matter whose edge lives, the
+    // tongue the pointer pulls out, the ripples and the red heart of the anger, its shadow.
+    // `radius`: reference units; `modeTwo`…`modeEight`, `tongueTip`, `tongue`: packed pairs
+    // (Controller/LockBubble); `wave`: clock of the ripples; `redness` 0..1.
+    component LockBubble(w: number, h: number, screenW: number, screenH: number, bubbleX: number, bubbleY: number,
+                         shakeX: number, shakeY: number, radius: number, modeTwo: number, modeThree: number,
+                         modeFive: number, modeEight: number, tongueTip: number, tongue: number, wave: number, redness: number) {
+        size: w, h
+        let screenScale = min(screenW / LOCK_REF_WIDTH, screenH / LOCK_REF_HEIGHT)
+        let side = LOCK_BUBBLE_BOX * screenScale
+        shader lock_bubble {
+            at: 0.5 * w + (bubbleX + shakeX) * screenScale - 0.5 * side, 0.5 * h + (bubbleY + shakeY) * screenScale - 0.5 * side
+            size: side, side
+            values: radius, modeTwo, modeThree, modeFive, modeEight, tongueTip, tongue, wave
+            colors: background, mix(LOCK_NO_RED, red, redness)
+            show: radius > 0.5
+        }
+    }
+
+    // The opening, drawn by shader `lock_opening`: the bubble holed from its centre, its drops, then the bar they
+    // form, centred on (`barX`, `barY`) screen pixels, `halfX` × `halfY` from the centre. The box is a square of
+    // side `burst` while the drops fly, then the bar and its shadow. `age`: seconds since the burst; `radius`:
+    // reference units; `seed`, `origin`: packed pairs (Controller/LockBubble); `corner`: of the bar once set.
+    component LockOpening(w: number, h: number, screenW: number, screenH: number, age: number, radius: number,
+                          seed: number, origin: number, barX: number, barY: number, halfX: number, halfY: number,
+                          corner: number, burst: number) {
+        size: w, h
+        let boxWidth = if(burst > 0, burst, 2 * (halfX + LOCK_OPEN_MARGIN))
+        let boxHeight = if(burst > 0, burst, 2 * (halfY + LOCK_OPEN_MARGIN))
+        shader lock_opening {
+            at: 0.5 * (w - screenW) + barX - 0.5 * boxWidth, 0.5 * (h - screenH) + barY - 0.5 * boxHeight
+            size: boxWidth, boxHeight
+            values: age, radius, seed, origin, halfX, halfY, corner, boxWidth
+            colors: background
+        }
+    }
+
+    // One session button: a drop stuck to the bottom edge `bottom`, centred on `x` (shader `lock_buttons`, on
+    // its own box only). Hovering raises it (bounce; none on the way back) and shows `name`; held 600 ms it
+    // emits `act(rank)`, as the menu's session buttons (ActIcon), filling in `tint` meanwhile.
+    // `isShut`: it no longer answers; `sink`: units it is below its place (leaving).
+    // `isArrived` false: below the edge; it rises in bubble gum (bounce; none on the way down).
+    component LockButton(x: number, bottom: number, screenScale: number, rank: number, icon: text, name: text,
+                         tint: color, act: event, isShut: bool = false, sink: number = 0,
+                         isArrived: bool = true) {
+        prop rise = 1 ~gum
+        follow rise = if(isArrived, 1, 0)
+        prop riseBack = 1 ~settle
+        follow riseBack = if(isArrived, 1, 0)
+        let below = sink + LOCK_BUTTON_SINK * (1 - if(isArrived, rise, max(0, min(rise, riseBack))))
+        prop lift = 0
+        zone box hit { from: x - 0.5 * LOCK_BUTTON_WIDTH * screenScale, bottom - (LOCK_BUTTON_HEIGHT + lift) * screenScale
+                       size: LOCK_BUTTON_WIDTH * screenScale, (LOCK_BUTTON_HEIGHT + lift) * screenScale
+                       cursor: pointer; active: not isShut }
+        prop up = 0 ~charge
+        follow up = hit.pressed
+        prop upBack = 0 ~settle
+        follow upBack = hit.pressed
+        let level = clamp(if(hit.pressed > 0.5, up, min(up, upBack)), 0, 1)
+        on enter hit { lift: LOCK_BUTTON_LIFT ~gum }
+        on leave hit { lift: 0 ~settle }
+        on change isShut while isShut { lift: 0 ~settle }
+        on hold hit for 600ms { emit act(rank) }      // hold duration as ActIcon, `charge` spring tuned to it
+        shader lock_buttons {
+            at: x - 0.5 * LOCK_BUTTON_BOX_WIDTH * screenScale, bottom - LOCK_BUTTON_BOX_HEIGHT * screenScale
+            size: LOCK_BUTTON_BOX_WIDTH * screenScale, LOCK_BUTTON_BOX_HEIGHT * screenScale
+            values: lift - below, level, vel(lift)
+            colors: background, tint
+        }
+        Glyph(icon, sz: max(1, LOCK_BUTTON_ICON * screenScale), tone: green,
+              x: x, y: bottom - (LOCK_BUTTON_REST + lift - below) * screenScale, ax: ALPHA_MID, ay: ALPHA_MID)
+        LockText(name, LOCK_NAME_SIZE * screenScale, x: x, y: bottom - (LOCK_NAME_Y - below) * screenScale, fade: hit.hover)
+    }
+
+    // Sleep, restart, shut down, bottom right corner of the screen. `isShut`: they no longer answer (the
+    // screen is opening); `leaving` 0..1 takes them below the edge. `arrived`: how many have come up from below
+    // the edge, from the first one (entrance).
+    component LockButtons(w: number, h: number, screenW: number, screenH: number, act: event, isShut: bool = false,
+                          leaving: number = 0, arrived: number = LOCK_BUTTON_COUNT) {
+        size: w, h
+        let screenScale = min(screenW / LOCK_REF_WIDTH, screenH / LOCK_REF_HEIGHT)
+        let right = 0.5 * (w + screenW)
+        let bottom = 0.5 * (h + screenH)
+        let sink = LOCK_BUTTON_SINK * clamp(leaving, 0, 1)
+        LockButton(right - LOCK_BUTTON_X * screenScale, bottom, screenScale, SESS_SLEEP, Icons.sleep, "Sleep", cool, act, isShut: isShut, sink: sink, isArrived: arrived >= 1)
+        LockButton(right - (LOCK_BUTTON_X - LOCK_BUTTON_STEP) * screenScale, bottom, screenScale, SESS_REBOOT, Icons.restart, "Restart", amber, act, isShut: isShut, sink: sink, isArrived: arrived >= 2)
+        LockButton(right - (LOCK_BUTTON_X - 2 * LOCK_BUTTON_STEP) * screenScale, bottom, screenScale, SESS_OFF, Icons.power, "Shut down", red, act, isShut: isShut, sink: sink, isArrived: arrived >= LOCK_BUTTON_COUNT)
+    }
+}

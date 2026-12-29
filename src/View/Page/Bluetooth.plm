@@ -1,0 +1,47 @@
+part PageBluetooth {
+    // Bluetooth page: diagram of the links, saved devices and devices nearby.
+    page bluetooth "Bluetooth" {
+        let isBluetoothSeen = open and view == bluetooth
+        column pg_bluetooth { at: PAGE_X, PAGE_Y
+            Page("BLUETOOTH", navigateBack) {
+                actions { Toggle(isBluetoothOn, flipBluetooth, isWaiting: isBluetoothWaiting, isSeen: isBluetoothSeen, waitCount: 1) }
+                //  Bluetooth off: only the header and its switch remain.
+                column { show: isBluetoothOn or isBluetoothWaiting; gap: GAP
+                    Section("Saved")
+                    //  Placed like the wifi cards (top[LINK_SAVED_BLUETOOTH], menu.plm); the one moving up passes above.
+                    Pile(PAGE_WIDTH, max(listHeight[LINK_SAVED_BLUETOOTH] - LINK_GAP, 0)) {
+                        WaitList(WAIT_TALL, WAIT_CARDS, LINK_HEIGHT + LINK_TOOLS_HEIGHT, isBluetoothWaiting, isBluetoothSeen, lowKind: WAIT_CARD, lowH: LINK_HEIGHT)
+                        for l in bluetoothSaved { LinkCard(l, bluetoothAct, bluetoothForget, bluetoothAct, bluetoothInfo, bluetoothOpen, top: top[LINK_SAVED_BLUETOOTH][l.index]) { z: l.isUp } }
+                    }
+                    ScanSection("Nearby", bluetoothScan, isBluetoothScanning, "SEARCHING…", isEnabled: isBluetoothOn and not isBluetoothScanning)
+                    //  Pairing: the device row carries the question (`ask`, `isAsking`); a code to
+                    //  type opens the only field, placed like the one of the wifi password (`ask_y[LINK_NEAR_BLUETOOTH]`).
+                    Pile(PAGE_WIDTH, max(listHeight[LINK_NEAR_BLUETOOTH] - NEAR_GAP, 0)) {
+                        show: listHeight[LINK_NEAR_BLUETOOTH] > 0
+                        for l in bluetoothNear { NearRow(l, bluetoothJoin, bluetoothPairSend, bluetoothPairCancel, top: top[LINK_NEAR_BLUETOOTH][l.index]) { z: l.isUp } }
+                        group { move: 0, askTopSmooth.1                      // .1 = LINK_NEAR_BLUETOOTH
+                        Unfold(isBluetoothPairOpen, PAGE_WIDTH, NEAR_HEIGHT, PASS_HEIGHT, card, green, corner: RADIUS_CARD, isBare: true, key: ask_place[LINK_NEAR_BLUETOOTH]) { group { show: isBluetoothPairOpen
+                            clip box { from: FIELD_X - FIELD_PAD, FIELD_Y - CTL_HEIGHT / 2; size: FIELD_WIDTH, CTL_HEIGHT; corner: RADIUS_CTL }
+                            input bluetoothPin { at: FIELD_X, FIELD_Y - FIELD_TEXT_HEIGHT / 2;   // `at`: top left corner
+                                           width: FIELD_WIDTH - 2 * FIELD_PAD; size: FONT_SIZE_INPUT; color: ink; family: Theme.font
+                                           placeholder: "Code"; selection: ring; label: "Pairing code" }
+                        } }
+                        }
+                    }
+                    Hint(if(isBluetoothScanning, "Searching…", "No other device")) { show: listHeight[LINK_NEAR_BLUETOOTH] == 0 and not isBluetoothWaiting }
+                    Section("Links") {
+                        Legend(RADIO, "connected")
+                        Legend(SAVED, "saved")
+                    }
+                    RouteMap(bluetoothMap.computer, "Radio · direct", "no router, no Internet", "", bluetoothMap.devices, max(listHeight[LINK_BLUETOOTH_MAP] - ROUTE_GAP, 0),
+                             bluetoothMap.infoIdle, bluetoothMap.infoComputer, bluetoothMap.infoRadio, "", bluetoothMap.infoDevices, bluetoothMap.rowInfo, isBluetoothRowOn, kind: MAP_BLUETOOTH) {
+                        Pile(PAGE_WIDTH, max(listHeight[LINK_BLUETOOTH_MAP] - ROUTE_GAP, 0)) {
+                            WaitRoutes(isBluetoothWaiting, isBluetoothSeen)
+                            for l in bluetoothSaved { RouteRow(l, isBluetoothSeen, bluetoothRowEnter, bluetoothRowLeave, top: top[LINK_BLUETOOTH_MAP][l.index], kind: MAP_BLUETOOTH) { z: l.isUp } }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

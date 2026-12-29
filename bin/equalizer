@@ -1,0 +1,251 @@
+#!/usr/bin/env python3
+# Equalizer of all sound outputs. For each real output, a WirePlumber smart filter (`filter.smart`,
+# PipeWire filter-chain module, 6 bands) in its own `pipewire -c` process: streams stay on their output,
+# WirePlumber puts the filter in front of it, the default output does not change.
+# One process per output: an output coming or going (Bluetooth headset) does not cut the others' sound.
+#   bin/equalizer               holds the filters (run by src/Controller/Equalizer.luau, restarted if code ≠ 0);
+#                               follows outputs with `pactl subscribe`.
+#   bin/equalizer set G1 … G6   gains in dB (−GAIN_MAX to GAIN_MAX), kept in the state (`gains` file, read by
+#                               filters that start) and applied at once to live filters (pw-cli).
+# Exit codes: 0 ok (or stop asked); 1 filter or `pactl subscribe` stopped, unexpected error; 2 bad arguments;
+# 3 pipewire, pactl, pw-dump or pw-cli missing; 4 another bin/equalizer already holds the filters.
+# EQUALIZER_STATE: state folder (tests); default $XDG_STATE_HOME/pleamar-menu/equalizer.
+import ctypes, fcntl, json, math, os, re, select, shutil, signal, subprocess, sys
+
+# Bands: (filter, frequency in Hz). The view labels (src/Model/EqualizerPresets.luau, FREQS) repeat
+# them: change both.
+BANDS = (("bq_lowshelf", 60), ("bq_peaking", 170), ("bq_peaking", 500),
+         ("bq_peaking", 1400), ("bq_peaking", 4000), ("bq_highshelf", 10000))
+Q = 1.0
+GAIN_MAX = 12.0
+PREFIX = "pleamar.equalizer."          # name of the filter nodes (and of nothing else)
+SETTLE_S = 0.3                         # burst of pactl events grouped before rereading the outputs
+POSITIONS = {"mono": "MONO", "front-left": "FL", "front-right": "FR", "front-center": "FC", "lfe": "LFE",
+             "rear-left": "RL", "rear-right": "RR", "side-left": "SL", "side-right": "SR",
+             "rear-center": "RC"}      # pactl names → PipeWire positions
+PR_SET_PDEATHSIG = 1
+
+STATE = os.environ.get("EQUALIZER_STATE") or os.path.join(
+    os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"), "pleamar-menu", "equalizer")
+GAINS_FILE = os.path.join(STATE, "gains")
+
+
+def log(message):
+    print("equalizer : " + message, file=sys.stderr, flush=True)
+
+
+def need(*commands):
+    missing = [c for c in commands if shutil.which(c) is None]
+    if missing:
+        log(", ".join(missing) + " absent")
+        raise SystemExit(3)
+
+
+def die_with_us():
+    # in the child, before exec: it gets TERM if this script vanishes, even killed outright
+    ctypes.CDLL(None, use_errno=True).prctl(PR_SET_PDEATHSIG, signal.SIGTERM)
+
+
+def parse_gains(words):
+    if len(words) != len(BANDS):
+        return None
+    gains = []
+    for w in words:
+        try:
+            g = float(w)
+        except ValueError:
+            return None
+        if not math.isfinite(g) or abs(g) > GAIN_MAX:
+            return None
+        gains.append(g)
+    return gains
+
+
+def read_gains():
+    try:
+        with open(GAINS_FILE) as f:
+            return parse_gains(f.read().split()) or [0.0] * len(BANDS)
+    except OSError:
+        return [0.0] * len(BANDS)
+
+
+def write_gains(gains):
+    os.makedirs(STATE, exist_ok=True)
+    tmp = GAINS_FILE + ".tmp"
+    with open(tmp, "w") as f:
+        f.write(" ".join("%g" % g for g in gains) + "\n")
+    os.replace(tmp, GAINS_FILE)
+
+
+def quote(s):
+    return '"' + s.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def real_sinks():
+    # outputs of `pactl -f json list sinks`, filters excluded (ours and those of other software):
+    # name → channel positions
+    out = subprocess.run(["pactl", "-f", "json", "list", "sinks"], capture_output=True, text=True, check=True).stdout
+    sinks = {}
+    for s in json.loads(out or "[]"):
+        props = s.get("properties") or {}
+        name = s.get("name") or ""
+        if not name or name.startswith(PREFIX) or props.get("filter.smart") == "true":
+            continue
+        positions = [POSITIONS.get(c) for c in (s.get("channel_map") or "").split(",")]
+        sinks[name] = positions if positions and None not in positions else ["FL", "FR"]
+    return sinks
+
+
+def config(sink, positions, gains):
+    nodes = " ".join('{ type = builtin name = eq_band_%d label = %s control = { "Freq" = %g "Q" = %g "Gain" = %g } }'
+                     % (i + 1, label, freq, Q, gains[i]) for i, (label, freq) in enumerate(BANDS))
+    links = " ".join('{ output = "eq_band_%d:Out" input = "eq_band_%d:In" }' % (i, i + 1) for i in range(1, len(BANDS)))
+    node = quote(PREFIX + sink)
+    return """context.properties = { log.level = 2 }
+context.spa-libs = { audio.convert.* = audioconvert/libspa-audioconvert support.* = support/libspa-support }
+context.modules = [
+  { name = libpipewire-module-rt flags = [ ifexists nofail ] }
+  { name = libpipewire-module-protocol-native }
+  { name = libpipewire-module-client-node }
+  { name = libpipewire-module-adapter }
+  { name = libpipewire-module-filter-chain args = {
+      node.description = "Equalizer" media.name = "Equalizer"
+      filter.graph = { nodes = [ %s ] links = [ %s ] }
+      audio.channels = %d audio.position = [ %s ]
+      capture.props = { node.name = %s media.class = Audio/Sink filter.smart = true filter.smart.name = %s
+                        filter.smart.target = { node.name = %s } }
+      playback.props = { node.name = %s node.passive = true stream.dont-remix = true }
+  } }
+]
+""" % (nodes, links, len(positions), " ".join(positions), node, node, quote(sink), quote(PREFIX + sink + ".out"))
+
+
+def set_live(gains):
+    # Props of each live filter (Audio/Sink nodes named PREFIX…), one pw-cli command per filter
+    dump = subprocess.run(["pw-dump"], capture_output=True, text=True).stdout
+    params = " ".join('"eq_band_%d:Gain" %g' % (i + 1, g) for i, g in enumerate(gains))
+    failed = 0
+    for o in json.loads(dump or "[]"):
+        props = (o.get("info") or {}).get("props") or {}
+        name = props.get("node.name") or ""
+        if props.get("media.class") != "Audio/Sink" or not name.startswith(PREFIX):
+            continue
+        r = subprocess.run(["pw-cli", "set-param", str(o["id"]), "Props", "{ params = [ %s ] }" % params],
+                           capture_output=True, text=True)
+        if r.returncode != 0:
+            failed += 1
+            log("filtre " + name + " non réglé : " + (r.stderr or r.stdout).strip())
+    return failed
+
+
+def cmd_set(words):
+    gains = parse_gains(words)
+    if gains is None:
+        log("il faut %d gains en dB, de %g à %g" % (len(BANDS), -GAIN_MAX, GAIN_MAX))
+        return 2
+    need("pw-dump", "pw-cli")
+    write_gains(gains)
+    return 1 if set_live(gains) else 0
+
+
+class Filters:
+    def __init__(self):
+        self.running = {}              # output → pipewire process
+
+    def sync(self):
+        try:
+            wanted = real_sinks()
+        except (subprocess.CalledProcessError, ValueError) as e:
+            log("sorties illisibles : " + str(e))
+            return
+        for sink in [s for s in self.running if s not in wanted]:
+            self.stop(sink)
+        for sink, positions in wanted.items():
+            if sink not in self.running:
+                self.start(sink, positions)
+
+    def start(self, sink, positions):
+        path = os.path.join(STATE, re.sub(r"[^A-Za-z0-9_.-]", "_", sink) + ".conf")
+        with open(path, "w") as f:
+            f.write(config(sink, positions, read_gains()))
+        self.running[sink] = subprocess.Popen(["pipewire", "-c", path], stdin=subprocess.DEVNULL,
+                                              stdout=subprocess.DEVNULL, preexec_fn=die_with_us)
+        log("filtre de " + sink + " lancé")
+
+    def stop(self, sink):
+        p = self.running.pop(sink)
+        p.terminate()
+        try:
+            p.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            p.kill()
+            p.wait()
+        log("filtre de " + sink + " arrêté")
+
+    def stop_all(self):
+        for sink in list(self.running):
+            self.stop(sink)
+
+    def dead(self):
+        return [s for s, p in self.running.items() if p.poll() is not None]
+
+
+def cmd_run():
+    need("pipewire", "pactl")
+    os.makedirs(STATE, exist_ok=True)
+    lock = open(os.path.join(STATE, "lock"), "w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        log("un autre bin/equalizer tient déjà les filtres")
+        return 4
+    filters = Filters()
+
+    def quit(*_):
+        filters.stop_all()
+        raise SystemExit(0)
+    signal.signal(signal.SIGTERM, quit)
+    signal.signal(signal.SIGINT, quit)
+
+    events = subprocess.Popen(["pactl", "subscribe"], stdout=subprocess.PIPE, stdin=subprocess.DEVNULL,
+                              bufsize=0, preexec_fn=die_with_us)
+    fd = events.stdout.fileno()
+    filters.sync()
+    pending, tail = False, b""
+    while True:
+        ready, _, _ = select.select([fd], [], [], SETTLE_S if pending else 1.0)
+        if ready:
+            # raw read: several lines may arrive at once, none must stay in a buffer
+            # that select would not see
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                log("pactl subscribe arrêté")
+                break
+            lines = tail + chunk                   # line end cut by the read: kept for the next one
+            done, _, tail = lines.rpartition(b"\n")
+            if re.search(rb"'(new|remove)' on sink #", done):
+                pending = True
+            continue
+        if pending:
+            pending = False
+            filters.sync()
+        dead = filters.dead()
+        if dead:
+            log("filtre arrêté : " + ", ".join(dead))
+            break
+    filters.stop_all()
+    events.terminate()
+    return 1
+
+
+def main(args):
+    if not args:
+        return cmd_run()
+    if args[0] == "set":
+        return cmd_set(args[1:])
+    log("commande inconnue : " + args[0])
+    return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

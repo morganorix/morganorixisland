@@ -1,0 +1,33 @@
+part PageNotifications {
+    // Notifications page: password request, do not disturb and the received notifications.
+    page notifications "Notifications" {
+        let CLEAR_HEIGHT = 42                // footer: rule, then "Tout effacer" on the right
+        let CLEAR_WIDTH = 170
+        column pg_notifications { at: PAGE_X, PAGE_Y
+            Page("NOTIFICATIONS", navigateBack) {
+                actions {
+                    IconButton(Icons.cog, toNotificationSettings)
+                    Body("Do not disturb")
+                    Toggle(isDoNotDisturb, flipDnd)
+                }
+                Hint("No notifications") { show: notes.count == 0 and not isPolkitCard }
+                //  Password request in progress (Controller/Polkit): its card, at the top; the field placed on it.
+                group { show: isPolkitCard; size: PAGE_WIDTH, POLKIT_HEIGHT + if(isPolkitWrong or isPolkitLocked, ASK_MESSAGE_HEIGHT, 0)
+                    PolkitCard(polkitNote > 0 and isPolkitPending, polkitUser, polkitAction, isPolkitWrong, isPolkitLocked, polkitLeft, polkitLockMin,
+                               isPolkitFocus, polkitSend, polkitCancel, isRunning: open and view == notifications)
+                    input polkitAnswer { at: ASK_PAD_X + ASK_FIELD_TEXT_X, ASK_PAD_Y + ASK_FIELD_Y + ASK_FIELD_HEIGHT / 2 - ASK_INPUT_HEIGHT / 2
+                                          width: PAGE_WIDTH - 2 * ASK_PAD_X - ASK_TAIL_IN - ASK_FIELD_TEXT_X; size: ASK_INPUT_FONT_SIZE; color: ink; family: Theme.font; secret: true; agent: no
+                                          placeholder: "Password"; selection: ring; label: "Password"; show: polkitNote > 0 and isPolkitPending and not isPolkitLocked }
+                }
+                for n in notes { NoteCard(n, noteOpen, dismiss, captureSavedOpen, captureSavedCopy, captureSavedMark,
+                                          captureQrCopy, captureQrOpen, if(n.id == captureQrMarked, captureQrMark, 0)) }
+                group {
+                    size: PAGE_WIDTH, CLEAR_HEIGHT
+                    show: notes.count > 0
+                    box { from: 0, SPACE_EXTRA_SMALL; size: PAGE_WIDTH, 1; color: line }
+                    Button("CLEAR ALL", clearAll, w: CLEAR_WIDTH, tone: brick) { move: PAGE_WIDTH - CLEAR_WIDTH, SPACE_EXTRA_LARGE }
+                }
+            }
+        }
+    }
+}

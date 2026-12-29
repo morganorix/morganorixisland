@@ -1,0 +1,78 @@
+part PageDisplay {
+    // Screen page: brightness, plan of the screens and their settings.
+    page display "Display" {
+        let HALO_HEIGHT = 260                            // brightness glow, from the top of the panel
+        let LIST_SCALE = 3
+        let LIST_TURN = 4
+        let SCREENS_CHIP_MAX = 3
+        let isScreensSeen = open and view == display
+        //  Glow under the content, clipped to the panel: stronger as the screen is brighter;
+        //  brightness is at the top of the page, under it. Starts from the rule under the bar (barHeight): no break.
+        Halo(brightnessLevel, PAGE_X - PAD, barHeight, PANEL_WIDTH, PAGE_Y - barHeight + HALO_HEIGHT, sunlit, ALPHA_HALO)
+        column pg_display { at: PAGE_X, PAGE_Y
+            Page("DISPLAY", navigateBack, isPinned: isScreensDrag) {
+                Section("Brightness")
+                BrightnessRow(brightnessLevel, isBrightnessOk, brightnessSet, sliderGrab)
+                column { gap: GAP
+                    Section("Screens") {
+                        Chip("1 SCREEN") { show: screensCount == 1 }
+                        Chip("2 SCREENS") { show: screensCount == 2 }
+                        Chip("3 SCREENS") { show: screensCount == SCREENS_CHIP_MAX }
+                        Chip("4 SCREENS") { show: screensCount == SCREEN_MAX }
+                    }
+                    column { gap: GAP * clamp(screens_keep_row.height / KEEP_HEIGHT, 0, 1)
+                        ScreenPlan(isWaiting: isScreensWaiting, isSeen: isScreensSeen) {
+                            Reveal(isScreensDrag) {
+                                for sp in screensSpots {
+                                    ScreenSpot(planOffsetX + sp.x * planFactor, planOffsetY + sp.y * planFactor, screensList[screensDragIndex].w * planFactor, screensList[screensDragIndex].h * planFactor,
+                                               lit: if(screensNear == sp.index, 1, 0))
+                                }
+                            }
+                            for s in screensList {
+                                ScreenCard(s, planFactor, planOffsetX, planOffsetY, open, screensLayout == 0 and screensCount >= 2, screensSnapX, screensSnapY, screensPull,
+                                           screensPick, screensGrab, screensTrackX, screensTrackY, screensDrop, screensPrimarySet) {
+                                    z: if(s.isMirrored and not s.isInternal, 0, if(s.isInternal, 1, 2))
+                                }
+                            }
+                            group { z: MODE_COL_Z
+                                column { at: PAGE_WIDTH - CTL_HEIGHT - MODE_COL_PAD, MODE_COL_PAD; gap: MODE_COL_GAP
+                                    show: screensCount >= 2
+                                    ActIcon(Icons.monitors, screensLayoutSet, w: CTL_HEIGHT, arg: 0, grow: "Extend", isChosen: screensLayout == 0)
+                                    ActIcon(Icons.copy, screensLayoutSet, w: CTL_HEIGHT, arg: 1, grow: "Duplicate", isChosen: screensLayout == 1)
+                                }
+                            }
+                        }
+                        column screens_keep_row {
+                            Unfold(screensLeft > 0, PAGE_WIDTH, 0, KEEP_HEIGHT, card, amber, corner: RADIUS_CARD, isBare: true) {
+                                ScreensKeep(screensLeft, screensKeep, screensCancel)
+                            }
+                        }
+                    }
+                }
+                column { gap: GAP
+                    Section(screensSelName) { Chip(screensSelPort) }
+                    FieldRow(Icons.monitor, "Resolution") {
+                        Select(screensResName, screensOpen == 1, screensMenu, screensResList.count, arg: 1, isWaiting: isScreensWaiting, isSeen: isScreensSeen) {
+                            for r in screensResList { SelectItem(r.name, r.on, screensResSet, r.index) }
+                        }
+                    }
+                    FieldRow(Icons.gauge, "Refresh rate") {
+                        Select(screensRateName, screensOpen == 2, screensMenu, screensRateList.count, arg: 2, isWaiting: isScreensWaiting, isSeen: isScreensSeen) {
+                            for r in screensRateList { SelectItem(r.name, r.on, screensRateSet, r.index) }
+                        }
+                    }
+                    FieldRow(Icons.textSize, "Scale") {
+                        Select(screensScaleName, screensOpen == LIST_SCALE, screensMenu, screensScaleList.count, arg: LIST_SCALE, isWaiting: isScreensWaiting, isSeen: isScreensSeen) {
+                            for r in screensScaleList { SelectItem(r.name, r.on, screensScaleSet, r.index) }
+                        }
+                    }
+                    FieldRow(Icons.restart, "Orientation") {
+                        Select(screensTurnName, screensOpen == LIST_TURN, screensMenu, screensTurnList.count, arg: LIST_TURN, isWaiting: isScreensWaiting, isSeen: isScreensSeen) {
+                            for r in screensTurnList { SelectItem(r.name, r.on, screensTurnSet, r.index) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

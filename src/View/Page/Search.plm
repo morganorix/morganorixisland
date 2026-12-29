@@ -1,0 +1,11 @@
+part PageSearch {
+    // Search page: results for the typed text.
+    page search "Search" {
+        column pg_search { at: PAGE_X, PAGE_Y
+            Page("SEARCH", navigateBack, hasHead: false) {
+                Hint("No results") { show: hits.count == 0 }
+                for h in hits { HitRow(h, hitOpen, navPoint, isSelected: view == search and nav == h.index) }
+            }
+        }
+    }
+}

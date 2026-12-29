@@ -1,0 +1,27 @@
+// Context menu: a card of choices placed at the click point, that opens as a bubble and closes like a notification.
+
+import "../Theme/Tokens.plm"
+import "../Theme/Motion.plm"
+import "Surfaces.plm"
+import "Controls.plm"
+
+library ContextMenus {
+    let MENU_WIDTH = 190
+    let MENU_PAD = SPACE_EXTRA_SMALL
+    let MENU_ROWS = 7           // default choices: the 7 folders (AppIndex.FOLDERS)
+    let MENU_HEIGHT = MENU_ROWS * OPT_HEIGHT + 2 * MENU_PAD
+
+    //  Context menu: card MENU_WIDTH × MENU_HEIGHT, choices in a slot (SelectItem of width MENU_WIDTH - 2 * MENU_PAD).
+    //  The caller places it in a Motion.Vanish (new uid at each opening) and declares the click zone elsewhere:
+    //  the engine does not pass `children` from one component to another and does not see a zone in a slot.
+    component ContextMenu {
+        size: MENU_WIDTH, MENU_HEIGHT
+        body {
+            color: card2
+            shadow: 0, SHADOW_Y, SHADOW_BLUR, ALPHA_OFF
+            border: 1, edge
+            box { from: 0, 0; size: MENU_WIDTH, MENU_HEIGHT; corner: RADIUS_CARD }
+        }
+        column { at: MENU_PAD, MENU_PAD; gap: 0; children }
+    }
+}

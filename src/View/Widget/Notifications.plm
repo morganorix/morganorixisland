@@ -1,0 +1,208 @@
+// Specific to notifications: a card, built on Plate (Surfaces.plm).
+
+import "../Theme/Tokens.plm"
+import "../Theme/Icons.plm"
+import "../Theme/Type.plm"
+import "../Theme/Motion.plm"
+import "../Component/Surfaces.plm"
+import "../Component/Controls.plm"
+
+library NotificationsUi {
+    let GROUP_HEIGHT   = 26              // group header "APP · N"
+    let GROUP_Y   = 12
+    let AVATAR_X  = 26              // center of the avatar (bell or image)
+    let AVATAR_Y  = 27
+    let AVATAR_RADIUS  = 14
+    let AVATAR_IMAGE = 26
+    let NOTE_X    = 52              // start of the texts
+    let NOTE_TOP  = 18              // line of the title, of "il y a" and of the ✕
+    let NOTE_BOT  = 37              // line of the body
+    let TITLE_TAIL = 150            // room left on the right of the title, of the body
+    let BODY_TAIL = 130
+    let AGO_X     = 56              // "il y a", from the right
+    let CLOSE_X   = 22              // ✕, from the right
+    let CLOSE_HIT = 24
+    //  Password prompt: measures of the validated mock-up (taches/polkit-design.maquette.html).
+    let ASK_PAD_X = 22              // margin of the block in the bubble, in the card: sides…
+    let ASK_PAD_Y = 20              // …top and bottom
+    let ASK_KEY_DIAMETER = 56              // shield disc (diameter)
+    let ASK_KEY_RADIUS = ASK_KEY_DIAMETER / 2
+    let ASK_KEY_ICON = 26             // shield, padlock
+    let ASK_GLOW = 6                // glow breathing around the disc…
+    let ASK_GLOW_ALPHA = 0.12           // …barely tinted
+    let ASK_HEAD_HEIGHT = ASK_KEY_DIAMETER      // header: disc, title, "user → root" line
+    let ASK_TEXT_X = ASK_KEY_DIAMETER + SPACE_XXL
+    let ASK_TITLE_FONT_SIZE = 17
+    let ASK_CHIP_HEIGHT = 26             // "user" (round) and "root" (pill) chips
+    let ASK_CHIP_FONT_SIZE = 12
+    let ASK_CHIP_PX = SPACE_LARGE
+    let ASK_LINK_Y = ASK_HEAD_HEIGHT - ASK_CHIP_HEIGHT    // top of the link line: 8 under the title
+    let ASK_LINK_PAD = SPACE_SMALL         // chip → line
+    let ASK_DASH = 6                // dotted line: dash, gap, thickness, dashes at most
+    let ASK_DASH_GAP = 5
+    let ASK_DASH_HEIGHT = 2
+    let ASK_DASH_COUNT = 40
+    let ASK_COMMAND_GAP = SPACE_LARGE          // "root" → command
+    let ASK_COMMAND_FONT_SIZE = 12
+    let ASK_COMMAND_PAD_X = SPACE_MEDIUM
+    let ASK_COMMAND_PAD_Y = SPACE_EXTRA_SMALL
+    let ASK_GAP   = SPACE_XXL + SPACE_LARGE   // header → field: the largest gap
+    let ASK_FIELD_Y = ASK_HEAD_HEIGHT + ASK_GAP
+    let ASK_FIELD_HEIGHT = 44
+    let ASK_FIELD_TEXT_X = SPACE_EXTRA_LARGE        // from the edge of the field to the typed text
+    let ASK_INPUT_FONT_SIZE = 14
+    let ASK_INPUT_HEIGHT = ASK_INPUT_FONT_SIZE * FIELD_LINE
+    let ASK_ENTER_ICON = 14           // ⏎ (button of ASK_FIELD_HEIGHT - 2 * FIELD_BUTTON_IN)
+    let ASK_HEIGHT     = ASK_FIELD_Y + ASK_FIELD_HEIGHT     // without message
+    let ASK_MESSAGE_FONT_SIZE = 12             // message under the field, if there is one
+    let ASK_MESSAGE_GAP = SPACE_LARGE
+    let ASK_LINE  = 16
+    let ASK_MESSAGE_HEIGHT = ASK_MESSAGE_GAP + ASK_LINE
+    let ASK_TRIES = 3               // dots of the attempts
+    let ASK_DOT = 8
+    let ASK_TAIL_IN = ASK_FIELD_HEIGHT - FIELD_BUTTON_IN + SPACE_MEDIUM + ASK_TRIES * (ASK_DOT + SPACE_EXTRA_SMALL) + SPACE_SMALL   // end of the typed text: before dots and button
+    let POLKIT_HEIGHT  = ASK_HEIGHT + 2 * ASK_PAD_Y   // card of the password prompt, without message
+
+
+    //  Row of two buttons of a notification (bubble and card); `isPaired` false: the first one only.
+    //  `isFirstPerson`: the first one is reserved for a person's hand (`agent: no`, Button `isPerson`).
+    component NoteActions(first: text, on_first: event, second: text, on_second: event, w: number = BUTTON_WIDTH, arg: number = 0,
+                          first_mark: number = 0, second_mark: number = 0, isPaired: bool = true, isFirstPerson: bool = false) {
+        size: w + SPACE_SMALL + w, CTL_HEIGHT
+        Button(first, on_first, w: w, arg: arg, mark: first_mark, isPerson: isFirstPerson)
+        group { show: isPaired
+            Button(second, on_second, w: w, arg: arg, mark: second_mark) { move: w + SPACE_SMALL, 0 }
+        }
+    }
+
+    //  Password prompt (polkit agent), bubble and card. Header: shield (padlock if `locked`) in a
+    //  disc whose glow breathes (Sonar), the title, then `user` → root as a link and the command `cmd` in
+    //  monospace. Below, FieldButton: the field (the `input`, scene state, placed by the caller at ASK_FIELD_TEXT_X,
+    //  ASK_FIELD_Y + ASK_FIELD_HEIGHT / 2 - ASK_INPUT_HEIGHT / 2, `w - ASK_TAIL_IN` wide; `isLit`: it has the focus),
+    //  the `left` remaining attempts as dots and ⏎ (send(arg), reserved for a person). Color of the state:
+    //  green while waiting, amber after a wrong answer (`isWrong`), red when locked (`locked`, `minutes` left:
+    //  field and ⏎ greyed). Message under the field (Unfold) only after an error; changing state: Pop.
+    //  `isOk` (bubble only): success, without field; green check, solid line. The dots scroll toward root
+    //  (Motion.March) while `isRunning` (shown) and an answer is expected.
+    component PolkitAsk(user: text, cmd: text, isWrong: bool, isLocked: bool, left: number, minutes: number, isLit: bool,
+                        send: event, w: number, arg: number = 0, isOk: bool = false, isRunning: bool = true) {
+        prop kick = 0 ~gum  // change of state
+        on change isWrong while isWrong { impulse kick POP_STATE_KICK }
+        on change isLocked while isLocked { impulse kick POP_STATE_KICK }
+        on change isOk while isOk { impulse kick POP_STATE_KICK }
+        let tone = if(isOk, green, if(isLocked, red, if(isWrong, amber, green)))   // success after an error: green
+        let userWidth = max(ASK_CHIP_HEIGHT, user_t.width + 2 * ASK_CHIP_PX)
+        let rootWidth = root_t.width + 2 * ASK_CHIP_PX
+        let commandWidth = cmd_t.width + 2 * ASK_COMMAND_PAD_X
+        let commandHeight = cmd_t.height + 2 * ASK_COMMAND_PAD_Y
+        let linkStartX = ASK_TEXT_X + userWidth + ASK_LINK_PAD
+        let linkWidth = max(0, w - linkStartX - ASK_LINK_PAD - rootWidth - ASK_COMMAND_GAP - commandWidth)
+        let linkEndX = linkStartX + linkWidth + ASK_LINK_PAD
+        let commandX = linkEndX + rootWidth + ASK_COMMAND_GAP
+        let linkY = ASK_LINK_Y + ASK_CHIP_HEIGHT / 2
+        size: w, if(isOk, ASK_HEAD_HEIGHT, ASK_HEIGHT + if(isWrong or isLocked, ASK_MESSAGE_HEIGHT, 0))
+        column user_t { Txt(user, ASK_CHIP_FONT_SIZE, wt: WEIGHT_BOLD, fade: 0) }
+        column root_t { Txt("root", ASK_CHIP_FONT_SIZE, wt: WEIGHT_BOLD, fade: 0) }
+        column cmd_t { Txt(cmd, ASK_COMMAND_FONT_SIZE, typeFamily: Theme.mono, fade: 0) }
+        group { opacity: ASK_GLOW_ALPHA
+            Sonar(true, ASK_KEY_RADIUS, ASK_KEY_RADIUS, tone, r0: ASK_KEY_RADIUS, reach: ASK_GLOW, n: 2, rim: ASK_GLOW)
+        }
+        Pop(kick, ASK_KEY_RADIUS, ASK_KEY_RADIUS) {
+            ellipse { at: ASK_KEY_RADIUS, ASK_KEY_RADIUS; radius: ASK_KEY_RADIUS; color: card2 }
+        }
+        Glyph(Icons.shield, sz: ASK_KEY_ICON, tone: tone, x: ASK_KEY_RADIUS, y: ASK_KEY_RADIUS, ax: ALPHA_MID, ay: ALPHA_MID) { show: not isLocked and not isOk }
+        Glyph(Icons.check, sz: ASK_KEY_ICON, tone: green, x: ASK_KEY_RADIUS, y: ASK_KEY_RADIUS, ax: ALPHA_MID, ay: ALPHA_MID) { show: isOk }
+        Glyph(Icons.lock, sz: ASK_KEY_ICON, tone: tone, x: ASK_KEY_RADIUS, y: ASK_KEY_RADIUS, ax: ALPHA_MID, ay: ALPHA_MID) { show: isLocked }
+        Txt("Authentication required", ASK_TITLE_FONT_SIZE, wt: WEIGHT_BOLD, x: ASK_TEXT_X, w: w - ASK_TEXT_X - CLOSE_HIT) { show: not isLocked and not isOk }
+        Txt("Authentication succeeded", ASK_TITLE_FONT_SIZE, wt: WEIGHT_BOLD, x: ASK_TEXT_X, w: w - ASK_TEXT_X - CLOSE_HIT) { show: isOk }
+        Txt("Account locked", ASK_TITLE_FONT_SIZE, wt: WEIGHT_BOLD, x: ASK_TEXT_X, w: w - ASK_TEXT_X - CLOSE_HIT) { show: isLocked }
+        box { from: ASK_TEXT_X, ASK_LINK_Y; size: userWidth, ASK_CHIP_HEIGHT; corner: ASK_CHIP_HEIGHT / 2; color: card2 }
+        Txt(user, ASK_CHIP_FONT_SIZE, wt: WEIGHT_BOLD, x: ASK_TEXT_X + userWidth / 2, y: linkY, ax: ALPHA_MID, ay: ALPHA_MID)
+        group { show: not isOk; move: linkStartX, linkY
+            March(linkWidth, isRunning and not isLocked and not isOk, tone, ASK_DASH, ASK_DASH_GAP, ASK_DASH_HEIGHT, ASK_DASH_COUNT)
+        }
+        //  Success: solid line, cut under the ✓ (width ICON_SMALL), like the mock-up.
+        box { from: linkStartX, linkY - ASK_DASH_HEIGHT / 2; size: max(0, linkWidth / 2 - ICON_SMALL / 2), ASK_DASH_HEIGHT; color: green; show: isOk }
+        box { from: linkStartX + linkWidth / 2 + ICON_SMALL / 2, linkY - ASK_DASH_HEIGHT / 2; size: max(0, linkWidth / 2 - ICON_SMALL / 2), ASK_DASH_HEIGHT; color: green; show: isOk }
+        Glyph(Icons.check, sz: ICON_SMALL, tone: green, x: linkStartX + linkWidth / 2, y: linkY, ax: ALPHA_MID, ay: ALPHA_MID) { show: isOk }
+        Glyph(Icons.close, sz: ICON_SMALL, tone: red, x: linkStartX + linkWidth / 2, y: linkY, ax: ALPHA_MID, ay: ALPHA_MID) { show: isLocked }
+        box { from: linkEndX, ASK_LINK_Y; size: rootWidth, ASK_CHIP_HEIGHT; corner: ASK_CHIP_HEIGHT / 2; color: hover }
+        Txt("root", ASK_CHIP_FONT_SIZE, wt: WEIGHT_BOLD, x: linkEndX + rootWidth / 2, y: linkY, ax: ALPHA_MID, ay: ALPHA_MID)
+        box { from: commandX, linkY - commandHeight / 2; size: commandWidth, commandHeight; corner: RADIUS_CTL; color: card2 }
+        Txt(cmd, ASK_COMMAND_FONT_SIZE, tone: dim, x: commandX + ASK_COMMAND_PAD_X, y: linkY, ay: ALPHA_MID, typeFamily: Theme.mono)
+        FieldButton(Icons.enter, send, w, h: ASK_FIELD_HEIGHT, isLit: isLit or isWrong, isEnabled: not isLocked, arg: arg, isPerson: true,
+                 glyph: ASK_ENTER_ICON, rest: ALPHA_FULL) { move: 0, ASK_FIELD_Y; show: not isOk
+            repeat k in 0..ASK_TRIES {
+                box { size: ASK_DOT, ASK_DOT; corner: ASK_DOT / 2; color: if(left > k, tone, line) }
+            }
+        }
+        group { move: 0, ASK_HEIGHT
+            Unfold((isWrong or isLocked) and not isOk, w, 0, ASK_MESSAGE_HEIGHT, card, edge, isBare: true, shouldBounce: true) {
+                Txt("Wrong password · {left} attempts left", ASK_MESSAGE_FONT_SIZE, tone: amber, y: ASK_MESSAGE_GAP + ASK_LINE / 2, ay: ALPHA_MID, w: w) { show: isWrong and not isLocked and left != 1 }
+                Txt("Wrong password · 1 attempt left", ASK_MESSAGE_FONT_SIZE, tone: amber, y: ASK_MESSAGE_GAP + ASK_LINE / 2, ay: ALPHA_MID, w: w) { show: isWrong and not isLocked and left == 1 }
+                Txt("Too many attempts · unlocking in {minutes} min", ASK_MESSAGE_FONT_SIZE, tone: red, y: ASK_MESSAGE_GAP + ASK_LINE / 2, ay: ALPHA_MID, w: w) { show: isLocked }
+            }
+        }
+    }
+
+    //  Card of the current password prompt, at the top of the Notifications page (outside the `notes` model):
+    //  the same drawing as the bubble (PolkitAsk, arg 0); the ✕ of notification cards (top right) cancels the
+    //  request (cancel(0)). `isLive` false (request over): it disappears (Motion.Vanish); the page keeps it for the time
+    //  of the disappearance. The `input` is placed by the page at ASK_PAD_X + ASK_FIELD_TEXT_X, ASK_PAD_Y + ASK_FIELD_Y
+    //  + ASK_FIELD_HEIGHT / 2 - ASK_INPUT_HEIGHT / 2.
+    component PolkitCard(isLive: bool, user: text, cmd: text, isWrong: bool, isLocked: bool, left: number, minutes: number,
+                         isLit: bool, send: event, cancel: event, isRunning: bool = true) {
+        let cardHeight = POLKIT_HEIGHT + if(isWrong or isLocked, ASK_MESSAGE_HEIGHT, 0)
+        size: PAGE_WIDTH, cardHeight
+        Vanish(isLive, PAGE_WIDTH, cardHeight, card, corner: RADIUS_CARD) { whole {
+        Plate(h: cardHeight) {
+            Glyph(Icons.close, sz: ICON_SMALL, x: PAGE_WIDTH - CLOSE_X, y: NOTE_TOP, ax: ALPHA_MID, ay: ALPHA_MID, fade: CLOSE_ALPHA + close_hit.hover * (ALPHA_FULL - CLOSE_ALPHA))
+            PolkitAsk(user, cmd, isWrong, isLocked, left, minutes, isLit, send, PAGE_WIDTH - 2 * ASK_PAD_X, isRunning: isRunning and isLive) { move: ASK_PAD_X, ASK_PAD_Y }
+        }
+        } }
+        zone box close_hit { at: PAGE_WIDTH - CLOSE_X, NOTE_TOP; size: CLOSE_HIT, CLOSE_HIT; corner: RADIUS_CTL; cursor: pointer; label: "Cancel"; active: isLive }
+        on press close_hit { emit cancel(0) }
+    }
+
+    //  Group header "APP · N" if `n.hasHead`, then the card. Emits on_open(i) / on_close(i).
+    //  `n.isSaved`: capture file put away, buttons "DOSSIER" (on_folder) and "COPIER" (on_copy, mark `mark`).
+    //  `n.hasQr`: QR code read, link `n.hasQrLink`; buttons "COPIER" (on_qr_copy, mark `qr_mark`) and
+    //  "OUVRIR LE LIEN" (on_qr_open, if link); both emit `n.id`, not the index.
+    //  `n.isLeaving`: removed (✕ or "Tout effacer"), it disappears (Motion.Vanish);
+    //  the logic takes it out after the disappearance.
+    component NoteCard(n: record, on_open: event, on_close: event, on_folder: event, on_copy: event, mark: number,
+                       on_qr_copy: event, on_qr_open: event, qr_mark: number) {
+        let extra = if(n.isSaved or n.hasQr, CTL_HEIGHT + SPACE_MEDIUM, 0)   // row of NoteActions (saved file, QR code)
+        let headHeight = if(n.hasHead, GROUP_HEIGHT, 0)
+        //  The whole card, under the buttons (declared before them).
+        zone box card_hit { from: 0, headHeight; size: PAGE_WIDTH, CARD_HEIGHT + extra; corner: RADIUS_CARD; cursor: pointer; label: "{n.title}"; active: not n.isLeaving }
+        //  Row of buttons: between them, or in place of a hidden button, the press does not open the notification.
+        zone box actions_gap { from: 0, headHeight + CARD_HEIGHT; size: PAGE_WIDTH, extra; active: extra > 0 and not n.isLeaving }
+        Vanish(not n.isLeaving, PAGE_WIDTH, headHeight + CARD_HEIGHT + extra, card, corner: RADIUS_CARD) { whole {
+        Body("{upper(n.gname)}", wt: WEIGHT_SEMIBOLD, y: GROUP_Y, ay: ALPHA_MID) { show: n.hasHead }
+        Plate(h: CARD_HEIGHT + extra, lit: card_hit.hover) {
+            move: 0, headHeight
+            // pleamar-lint: allow redrawn-shape -- round of the avatar, no button
+            ellipse { at: AVATAR_X, AVATAR_Y; radius: AVATAR_RADIUS; color: ring }
+            Glyph(Icons.bell, tone: green, x: AVATAR_X, y: AVATAR_Y, ax: ALPHA_MID, ay: ALPHA_MID) { show: not n.hasImage }
+            image n.img { at: AVATAR_X - AVATAR_IMAGE / 2, AVATAR_Y - AVATAR_IMAGE / 2; size: AVATAR_IMAGE, AVATAR_IMAGE; show: n.hasImage }
+            Title(n.title, wt: WEIGHT_SEMIBOLD, x: NOTE_X, y: NOTE_TOP, ay: ALPHA_MID, w: PAGE_WIDTH - TITLE_TAIL)
+            Body(n.body, x: NOTE_X, y: NOTE_BOT, ay: ALPHA_MID, w: PAGE_WIDTH - BODY_TAIL)
+            CountBadge(n.stacked, PAGE_WIDTH - CLOSE_X + ICON_SMALL / 2, NOTE_BOT)
+            Meta(n.ago, x: PAGE_WIDTH - AGO_X, y: NOTE_TOP, ax: ALPHA_END, ay: ALPHA_MID)
+            Glyph(Icons.close, sz: ICON_SMALL, x: PAGE_WIDTH - CLOSE_X, y: NOTE_TOP, ax: ALPHA_MID, ay: ALPHA_MID, fade: CLOSE_ALPHA + close_hit.hover * (ALPHA_FULL - CLOSE_ALPHA))
+            group { show: n.isSaved
+                NoteActions("FOLDER", on_folder, "COPY", on_copy, second_mark: mark) { move: NOTE_X, CARD_HEIGHT }
+            }
+            group { show: n.hasQr
+                NoteActions("COPY", on_qr_copy, "OPEN LINK", on_qr_open, arg: n.id, first_mark: qr_mark,
+                            isPaired: n.hasQrLink) { move: NOTE_X, CARD_HEIGHT }
+            }
+        }
+        } }
+        //  Zones outside the effect: invisible, they have nothing to animate.
+        zone box close_hit { at: PAGE_WIDTH - CLOSE_X, headHeight + NOTE_TOP; size: CLOSE_HIT, CLOSE_HIT; corner: RADIUS_CTL; cursor: pointer; label: "Close {n.title}"; active: not n.isLeaving }
+        on press card_hit { emit on_open(n.index) }
+        on press close_hit { emit on_close(n.index) }
+    }
+}

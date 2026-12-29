@@ -1,0 +1,108 @@
+// Generic link diagram: nodes, links, lanes, legend. Diagram coordinates;
+// knows neither wifi, nor VPN, nor Bluetooth: everything through parameters.
+
+import "../Theme/Tokens.plm"
+import "../Theme/Icons.plm"
+import "../Theme/Type.plm"
+import "../Theme/Motion.plm"
+
+library Graph {
+    //  Link kinds (`kind`): the same for Link and Legend.
+    let RADIO  = 0              // dotted: wireless
+    let WIRE   = 1              // line: direct
+    let TUNNEL = 2              // sheath: encrypted
+    let SAVED  = 3              // dashes: known, not connected
+    let NODE_RADIUS = 18             // radius of a node
+    let NODE_SMALL = 14         // below this: small icon
+    let HOT_MIX  = 35%          // lightening of the hovered ring
+    let HUB_WIDTH    = 52
+    let HUB_HEIGHT    = 46
+    let HUB_TINT = 12%          // green tint of the lit block
+    let CAP_GAP  = 9            // from the legend title to its subtitle
+    let CAP_LINES = 2
+    let RADIO_DOTS = 18         // dots of a radio link
+    let RADIO_DOT_RADIUS    = 1.5
+    let DASHES   = 24           // dashes of a known link
+    let TUNNEL_WIDTH = 11           // sheath: width, core, edge opacity
+    let TUNNEL_CORE = 8
+    let TUNNEL_EDGE = 50%
+    let BADGE_PAD = 5
+    let LEGEND_WIDTH = 94           // legend key: size, link piece, name start
+    let LEGEND_HEIGHT = 16
+    let KEY_WIDTH    = 28
+    let KEY_X    = KEY_WIDTH + TUNNEL_WIDTH   // beyond the rounded end of the sheath
+
+    //  Round node: icon in a ring. `lit` 0..1: on (green) or off.
+    //  `hot` (0..1): hovered, the ring thickens and lights up.
+    //  `glyph` ≥ 0: the icon is taken by its index in the link list (Links.ICON, like
+    //  LinkUi.LinkIcon) instead of `icon`: a `pick(…)` is not passed from one component to another.
+    component Node(icon: text, x: number, y: number, lit: number = 1, r: number = NODE_RADIUS, hot: number = 0, glyph: number = -1) {
+        Wobble(hot, x, y) {            // hover: the ring makes a small bounce, the icon does not move
+            ellipse { at: x, y; radius: r; color: card2 }
+            ellipse { at: x, y; radius: r; stroke: EDGE_WIDTH + hot; color: mix(mix(line, green, lit), ink, hot * HOT_MIX) }
+        }
+        Glyph(icon, sz: if(r > NODE_SMALL, ICON_LARGE, ICON_SMALL), tone: mix(dim, ink, lit), x: x, y: y, ax: ALPHA_MID, ay: ALPHA_MID) { show: glyph < 0 }
+        Glyph(pick(max(glyph, 0), Icons.wifi, Icons.wifiOff, Icons.shield, Icons.laptop, Icons.headphones, Icons.phone,
+                   Icons.keyboard, Icons.mouse, Icons.speaker, Icons.device, Icons.globe),
+              sz: if(r > NODE_SMALL, ICON_LARGE, ICON_SMALL), tone: mix(dim, ink, lit), x: x, y: y, ax: ALPHA_MID, ay: ALPHA_MID) { show: glyph >= 0 }
+    }
+
+    //  Square block (the PC in a column diagram).
+    component Hub(icon: text, x: number, y: number, w: number = HUB_WIDTH, h: number = HUB_HEIGHT, lit: number = 1) {
+        box { from: x - w / 2, y - h / 2; size: w, h; corner: RADIUS_CARD; color: mix(card2, green, lit * HUB_TINT) }
+        box { from: x - w / 2, y - h / 2; size: w, h; corner: RADIUS_CARD; stroke: EDGE_WIDTH; color: mix(line, green, lit) }
+        Glyph(icon, sz: ICON_LARGE, tone: ink, x: x, y: y, ax: ALPHA_MID, ay: ALPHA_MID)
+    }
+
+    //  Legend of a node or a column: title, subtitle; centered, or starting at x.
+    component Caption(title: text, sub: text, x: number, y: number, isCentered: bool = true, isEnd: bool = false) {
+        let anchorY = if(isEnd, ALPHA_END, if(isCentered, ALPHA_MID, ALPHA_START))     // `isEnd`: right aligned on x
+        Meta(title, tone: ink, wt: WEIGHT_BOLD, x: x, y: y, ax: anchorY, ay: ALPHA_MID)
+        Small(sub, x: x, y: y + CAP_GAP, ax: anchorY, lines: CAP_LINES)
+    }
+
+    //  Link from (x0, y0) to (x1, y1). `isLive`: dots travel along it (Motion.Flow).
+    component Link(x0: number, y0: number, x1: number, y1: number, kind: number = WIRE, isLive: bool = false, tint: color = green) {
+        group {
+            show: kind == RADIO
+            repeat i in 0..RADIO_DOTS {
+                ellipse { at: x0 + (x1 - x0) * (i + 0.5) / RADIO_DOTS, y0 + (y1 - y0) * (i + 0.5) / RADIO_DOTS; radius: RADIO_DOT_RADIUS; color: if(isLive, tint, dim); opacity: ALPHA_SOFT }
+            }
+        }
+        line { from: x0, y0; to: x1, y1; width: EDGE_WIDTH; color: if(isLive, dim, line); show: kind == WIRE }
+        group {
+            show: kind == TUNNEL
+            line { from: x0, y0; to: x1, y1; width: TUNNEL_WIDTH; color: tint; opacity: ALPHA_OFF }
+            line { from: x0, y0; to: x1, y1; width: TUNNEL_CORE; color: card }
+            line { from: x0, y0; to: x1, y1; width: EDGE_WIDTH; color: tint; opacity: TUNNEL_EDGE }
+        }
+        group {
+            show: kind == SAVED
+            repeat i in 0..DASHES {
+                line { from: x0 + (x1 - x0) * i / DASHES, y0 + (y1 - y0) * i / DASHES; to: x0 + (x1 - x0) * (i + 0.5) / DASHES, y0 + (y1 - y0) * (i + 0.5) / DASHES; width: 1; color: dim }
+            }
+        }
+        Flow(x0, y0, x1, y1, isLive and kind != SAVED, if(kind == WIRE, dim, tint))
+    }
+
+    //  Vertical lane of a column (column diagram).
+    component Lane(x: number, y: number, w: number, h: number) {
+        box { from: x - w / 2, y; size: w, h; corner: RADIUS_CARD; color: card2; opacity: ALPHA_OFF }
+        box { from: x - w / 2, y; size: w, h; corner: RADIUS_CARD; stroke: 1; color: line }
+    }
+
+    //  Badge placed on a link ("2 VPN").
+    component Badge(icon: text, label: text, x: number, y: number) {
+        row { at: x, y; anchor: center middle; padding: BADGE_PAD; gap: BADGE_PAD; align: center; fill: card2; corner: RADIUS_CARD
+            Glyph(icon, sz: ICON_SMALL, tone: green, typeFamily: Theme.mono)
+            Tag(label)
+        }
+    }
+
+    //  Legend key: a link piece of kind `kind`, then its name.
+    component Legend(kind: number, label: text) {
+        size: LEGEND_WIDTH, LEGEND_HEIGHT
+        Link(0, LEGEND_HEIGHT / 2, KEY_WIDTH, LEGEND_HEIGHT / 2, kind, false)
+        Small(label, x: KEY_X, y: LEGEND_HEIGHT / 2, ay: ALPHA_MID)
+    }
+}

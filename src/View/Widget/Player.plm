@@ -1,0 +1,260 @@
+// The followed player (media service): the "En cours" card (home), the disc and backdrop of the large player, the cover art of the drop under the pill.
+
+import "../Theme/Tokens.plm"
+import "../Theme/Icons.plm"
+import "../Theme/Type.plm"
+import "../Theme/Motion.plm"
+import "../Component/Surfaces.plm"
+import "../Component/Controls.plm"
+
+library PlayerUi {
+    let PLAYER_PAD = SPACE_XXL                     // inner margin of the card
+    let COVER_RADIUS = 30                            // round cover art
+    let COVER_CENTER = PLAYER_PAD + COVER_RADIUS          // its center (x and y)
+    let PLAYER_TEXT_X = 2 * COVER_CENTER             // start of the title, after the cover art
+    let PLAYER_TITLE_Y = 34
+    let PLAYER_SUB_Y = 54
+    let PLAYER_TITLE_END = 0.6                  // share of the card where the title is cut (a little after the middle)
+    let PLAYER_BUTTON_Y = 58                       // ⏮ ⏯ ⏭, on the right under the chips
+    let PLAYER_BUTTONS_WIDTH = 3 * CTL_HEIGHT + 2 * SPACE_EXTRA_SMALL
+    //  No cover art: the disc and the ♪ only come after a long wait (`linger` spring, ~1.5 s before
+    //  they start), not while the new cover art is downloading.
+    let PLAIN_FROM = 0.5
+    let PLAIN_TO = 0.9
+    let PLAYER_BAR_Y = 88                       // top of the zone of the bar
+    let PLAYER_TIME_Y = PLAYER_BAR_Y + CTL_HEIGHT + SPACE_SMALL
+    let PLAYER_HEIGHT = 140
+    let BUBBLE_RING_WIDTH = 3                       // drop under the pill: progress line on the edge of the cover art
+    let BUBBLE_PLAY = 20                        // its ▶ button (display only), centered
+    let BUBBLE_SHADE = 70%                      // shadow of the ▶ and of the line, to read them on the cover art
+    let BUBBLE_SHADE_BLUR = 4
+    let DISC_RADIUS = 110                            // large player: disc (cover art or abstract drawing), inside a progress ring
+    let RING_RADIUS = 132                            // progress ring, around
+    let DISC_RING_WIDTH = 3
+    let DISC_KNOB_RADIUS = 8                              // white handle on the ring
+    let RING_HIT = 16                           // the ring is grabbed within ± this distance of its line
+    let DISC_CENTER = RING_RADIUS + DISC_KNOB_RADIUS                // center of the disc, from the top of the component
+    let DISC_TIME_HEIGHT = 20                        // line of the times, under the ring
+    let DISC_HEIGHT = 2 * DISC_CENTER + DISC_TIME_HEIGHT
+    let TURN_DEG = 360                          // one turn, in degrees (sin, cos, atan2)
+    let FULL_TURN = 360deg
+    let SPINDLE_RADIUS = 7                           // dark spindle at the center of the cover art
+    let LABEL_RADIUS = 0.36                          // central disc of the abstract disc (share of the radius)
+    let GROOVES = 4                             // grooves
+    let GROOVE_IN = 0.5                         // first groove (share of the radius)…
+    let GROOVE_STEP = 0.14                      // …then one every
+    let GROOVE_ALPHA = 22%
+    let ART_OFF = 0.38                          // abstract disc (art_* colors, Tokens.plm): offset of the circles from the center (share of the radius)
+    let ART_DOT = 0.55                          // radius of a circle (share of the radius)
+    let ART_EDGE = 0.92                         // plum circle, at the right edge
+    let ART_EDGE_RADIUS = 0.34
+    let ART_ALPHA = 88%
+    let BACK_BLUR = 48                          // backdrop of the large player: cover art (or abstract disc) blurred, darkened, faded
+    let BACK_DIM = 0.45
+    let BACK_SAT = 1.2
+    let BACK_HOLD = 0.25                        // solid down to this share of the height, then fading to the bottom
+    let BACK_ART_RADIUS = 0.8                        // abstract disc of the backdrop: radius (share of the width)
+    let CARD_BACK_WIDTH = 0.5                       // "En cours" card: blurred background on the left half, solid up to the center of the cover art, then faded
+
+    //  Player card: card background (like Plate: a component does not pass on its slot); round cover art (`cover` if `hasArt`, else a disc and ♪) that turns
+    //  while playing (Motion.Spin), not clickable; title and `sub` ("artiste · album");
+    //  top right, the chips of the players (placed by the caller, slot); ⏮ ⏯ ⏭
+    //  (`canPrevious`/`canNext` false: greyed; `isLocked` true: all three greyed); position bar (Slider + Liquid), elapsed time
+    //  and duration below. Drag: grab, drag(v) at each movement, seek on release;
+    //  while dragging (`isDragging`), the bar and the time show `drag_value` (0..1).
+    //  `canSeek` false: the bar moves but cannot be dragged, without being greyed. `isAwake` false
+    //  (panel closed): the cover art does not turn. Title cut a little after the middle, before the chips.
+    //  A click elsewhere than on the chips, the buttons (even greyed) and the bar emits `expand` (large
+    //  player); on hover, the background alone makes a bubble (Motion.Pop).
+    component PlayerCard(title: text, sub: text, cover: image, hasArt: bool, isPlaying: bool,
+                         elapsed: number, length: number, isDragging: bool, drag_value: number, canSeek: bool,
+                         canPrevious: bool, canNext: bool,
+                         toggle: event, previous: event, next: event, grab: event, drag: event, seek: event, expand: event,
+                         w: number = PAGE_WIDTH, isAwake: bool = true, isLocked: bool = false) {
+        //  Change of track: the old cover art fades, the new one appears once loaded (`hasArt`
+        //  false while downloading); the disc and the ♪ only if no cover art comes (`plain`).
+        prop art = 0 ~settle
+        follow art = if(hasArt, 1, 0)
+        prop bare = 0 ~linger
+        follow bare = if(hasArt, 0, 1)
+        let plain = smooth(PLAIN_FROM, PLAIN_TO, bare) * (1 - art)
+        let textWidth = w - 2 * PLAYER_PAD
+        let at = if(isDragging, clamp(drag_value, 0, 1), clamp(elapsed / max(length, 1), 0, 1))
+        let side = max(chips.width, PLAYER_BUTTONS_WIDTH) + SPACE_LARGE
+        prop pop = 0 ~gum
+        size: w, PLAYER_HEIGHT
+        Pop(pop, w / 2, PLAYER_HEIGHT / 2) {
+            box { from: 0, 0; size: w, PLAYER_HEIGHT; corner: RADIUS_CARD; color: card }
+            PlayerBackdrop(cover, hasArt, 0, 0, w * CARD_BACK_WIDTH, PLAYER_HEIGHT, corner: RADIUS_CARD, hold: COVER_CENTER / (w * CARD_BACK_WIDTH), isAcross: true)
+        }
+        //  Before the controls: the press goes to the last declared zone, so they keep theirs.
+        zone box whole_card { from: 0, 0; size: w, PLAYER_HEIGHT; corner: RADIUS_CARD; cursor: pointer }
+        on enter whole_card { impulse pop POP_ROW_KICK }
+        on press whole_card { emit expand }
+        //  A greyed button has no zone left: this one, under ⏮ ⏯ ⏭, keeps the press for nothing.
+        zone box card_btns { from: w - PLAYER_PAD - PLAYER_BUTTONS_WIDTH, PLAYER_BUTTON_Y - CTL_HEIGHT / 2; size: PLAYER_BUTTONS_WIDTH, CTL_HEIGHT }
+        group {
+            Spin(isPlaying and isAwake, COVER_CENTER, COVER_CENTER) {
+                group { opacity: plain
+                    ellipse { at: COVER_CENTER, COVER_CENTER; radius: COVER_RADIUS; color: ring }
+                    Glyph(Icons.music, sz: ICON_LARGE, tone: green, x: COVER_CENTER, y: COVER_CENTER, ax: ALPHA_MID, ay: ALPHA_MID)
+                }
+                group { opacity: art
+                    clip ellipse { at: COVER_CENTER, COVER_CENTER; radius: COVER_RADIUS }
+                    image cover { at: COVER_CENTER - COVER_RADIUS, COVER_CENTER - COVER_RADIUS; size: 2 * COVER_RADIUS, 2 * COVER_RADIUS; fit: cover }
+                }
+            }
+            // pleamar-lint: allow repeated-sequence -- player: semibold title and two widths; screens: centered; the two-line rows call TwoLines
+            Title(title, wt: WEIGHT_SEMIBOLD, x: PLAYER_TEXT_X, y: PLAYER_TITLE_Y, ay: ALPHA_MID, w: min(w * PLAYER_TITLE_END, w - PLAYER_PAD - chips.width - SPACE_LARGE) - PLAYER_TEXT_X)
+            Meta(sub, x: PLAYER_TEXT_X, y: PLAYER_SUB_Y, ay: ALPHA_MID, w: w - PLAYER_TEXT_X - side)
+            row chips { at: w - PLAYER_PAD, PLAYER_PAD; anchor: right top; gap: SPACE_EXTRA_SMALL
+                children
+            }
+            row { at: w - PLAYER_PAD, PLAYER_BUTTON_Y; anchor: right middle; gap: SPACE_EXTRA_SMALL
+                IconButton(Icons.skipPrevious, previous, isEnabled: canPrevious and not isLocked)
+                IconButton(Icons.pause, toggle, isEnabled: not isLocked) { show: isPlaying }
+                IconButton(Icons.play, toggle, isEnabled: not isLocked) { show: not isPlaying }
+                IconButton(Icons.skipNext, next, isEnabled: canNext and not isLocked)
+            }
+            row { at: PLAYER_PAD, PLAYER_BAR_Y; anchor: left top
+                Slider(at, drag, grab, "Position", textWidth, done: seek, isFixed: not canSeek) {
+                    group {
+                        move: 0, (CTL_HEIGHT - LEVEL_HEIGHT) / 2
+                        Liquid(at, textWidth, LEVEL_HEIGHT, green, line, ink)
+                    }
+                }
+            }
+            Meta("{at * length, time}", x: PLAYER_PAD, y: PLAYER_TIME_Y, ay: ALPHA_MID)
+            Meta("{length, time}", x: w - PLAYER_PAD, y: PLAYER_TIME_Y, ax: ALPHA_END, ay: ALPHA_MID)
+        }
+    }
+
+    //  Abstract disc (no cover art) of radius `r` centered at (cx, cy): red, blue, amber, navy
+    //  and plum circles overlapping on an olive background, clipped to the disc.
+    component DiscArt(cx: number, cy: number, r: number) {
+        group {
+            clip ellipse { at: cx, cy; radius: r }
+            ellipse { at: cx, cy; radius: r; color: artBase }
+            ellipse { at: cx - r * ART_OFF, cy - r * ART_OFF; radius: r * ART_DOT; color: artRed; opacity: ART_ALPHA }
+            ellipse { at: cx + r * ART_OFF, cy - r * ART_OFF; radius: r * ART_DOT; color: artBlue; opacity: ART_ALPHA }
+            ellipse { at: cx - r * ART_OFF, cy + r * ART_OFF; radius: r * ART_DOT; color: artNavy; opacity: ART_ALPHA }
+            ellipse { at: cx + r * ART_OFF, cy + r * ART_OFF; radius: r * ART_DOT; color: artAmber; opacity: ART_ALPHA }
+            ellipse { at: cx + r * ART_EDGE, cy; radius: r * ART_EDGE_RADIUS; color: artPlum; opacity: ART_ALPHA }
+        }
+    }
+
+    //  Disc of the large player (`w` wide, DISC_HEIGHT high): the round cover art (`cover` if `hasArt`, else
+    //  DiscArt and ♪ on a dark disc) that turns while playing (Motion.Spin; `isAwake` false: still),
+    //  with grooves; around it, the progress ring and its handle; below, elapsed time on the left and
+    //  remaining on the right. The ring can be grabbed (drag along it or click on it, `canSeek`): grab, drag(v) at
+    //  each movement, seek on release; while dragging (`isDragging`), it shows `drag_value` (0..1).
+    component PlayerDisc(cover: image, hasArt: bool, isPlaying: bool, elapsed: number, length: number,
+                         isDragging: bool, drag_value: number, canSeek: bool, grab: event, drag: event, seek: event,
+                         w: number = PAGE_WIDTH, isAwake: bool = true) {
+        //  Change of track: the old cover art fades, the new one appears once loaded (`hasArt`
+        //  false while downloading); the disc and the ♪ only if no cover art comes (`plain`).
+        prop art = 0 ~settle
+        follow art = if(hasArt, 1, 0)
+        prop bare = 0 ~linger
+        follow bare = if(hasArt, 0, 1)
+        let plain = smooth(PLAIN_FROM, PLAIN_TO, bare) * (1 - art)
+        prop held = 0
+        let center = w / 2
+        let at = if(isDragging, clamp(drag_value, 0, 1), clamp(elapsed / max(length, 1), 0, 1))
+        size: w, DISC_HEIGHT
+        Spin(isPlaying and isAwake, center, DISC_CENTER) {
+            group { opacity: plain
+                DiscArt(center, DISC_CENTER, DISC_RADIUS)
+            }
+            group { opacity: art
+                clip ellipse { at: center, DISC_CENTER; radius: DISC_RADIUS }
+                image cover { at: center - DISC_RADIUS, DISC_CENTER - DISC_RADIUS; size: 2 * DISC_RADIUS, 2 * DISC_RADIUS; fit: cover }
+            }
+            repeat k in 0..GROOVES {
+                arc { at: center, DISC_CENTER; radius: DISC_RADIUS * (GROOVE_IN + k * GROOVE_STEP); span: FULL_TURN; width: 1; color: background; opacity: GROOVE_ALPHA }
+            }
+        }
+        ellipse { at: center, DISC_CENTER; radius: SPINDLE_RADIUS; color: background; show: hasArt }
+        group { opacity: plain
+            ellipse { at: center, DISC_CENTER; radius: DISC_RADIUS * LABEL_RADIUS; color: background }
+            Glyph(Icons.music, sz: ICON_EXTRA_LARGE, tone: green, x: center, y: DISC_CENTER, ax: ALPHA_MID, ay: ALPHA_MID)
+        }
+        arc { at: center, DISC_CENTER; radius: RING_RADIUS; span: FULL_TURN; width: DISC_RING_WIDTH; color: ink; opacity: ALPHA_STEP }
+        arc { at: center, DISC_CENTER; radius: RING_RADIUS; span: at * FULL_TURN; rotate: at * FULL_TURN / 2; width: DISC_RING_WIDTH; color: green }
+        ellipse { at: center + RING_RADIUS * sin(at * TURN_DEG), DISC_CENTER - RING_RADIUS * cos(at * TURN_DEG); radius: DISC_KNOB_RADIUS; color: ink }
+        Meta("{at * length, time}", x: center - RING_RADIUS, y: 2 * DISC_CENTER + DISC_TIME_HEIGHT / 2, ay: ALPHA_MID)
+        Meta("-{max(length - at * length, 0), time}", x: center + RING_RADIUS, y: 2 * DISC_CENTER + DISC_TIME_HEIGHT / 2, ax: ALPHA_END, ay: ALPHA_MID)
+        zone box ring { from: center - DISC_CENTER, 0; size: 2 * DISC_CENTER, 2 * DISC_CENTER; cursor: if(canSeek, grab, default); label: "Position"; active: canSeek }
+        on press ring while abs(sqrt((local.x - center) * (local.x - center) + (local.y - DISC_CENTER) * (local.y - DISC_CENTER)) - RING_RADIUS) < RING_HIT {
+            held: 1
+            emit grab(0)
+            emit drag(mod(atan2(local.x - center, DISC_CENTER - local.y) + TURN_DEG, TURN_DEG) / TURN_DEG)
+        }
+        on drag ring while held > 0.5 { emit drag(mod(atan2(local.x - center, DISC_CENTER - local.y) + TURN_DEG, TURN_DEG) / TURN_DEG) }
+        on release ring while held > 0.5 { held: 0; emit seek(0) }
+    }
+
+    //  Backdrop of the large player, from corner (x, y), `w` × `h`: the cover art (`hasArt`) or the abstract disc, blurred,
+    //  darkened, solid at the top down to `hold` (share of the height) then fading downward (what is underneath
+    //  shows through: the color of the panel); `isAcross`: fade from left to right (share of the width); `corner`: corners of the frame.
+    component PlayerBackdrop(cover: image, hasArt: bool, x: number, y: number, w: number, h: number,
+                             corner: number = 0, hold: number = BACK_HOLD, isAcross: bool = false) {
+        //  Change of track: the old cover art fades, the new one appears once loaded (`hasArt`
+        //  false while downloading); the disc and the ♪ only if no cover art comes (`plain`).
+        prop art = 0 ~settle
+        follow art = if(hasArt, 1, 0)
+        prop bare = 0 ~linger
+        follow bare = if(hasArt, 0, 1)
+        let plain = smooth(PLAIN_FROM, PLAIN_TO, bare) * (1 - art)
+        group {
+            clip box { from: x, y; size: w, h; corner: corner }   // the blur overflows: nothing above (the bar) nor on the sides
+            group {
+                blur: BACK_BLUR
+                brightness: BACK_DIM
+                saturation: BACK_SAT
+                mask: x + if(isAcross, w * hold, 0), y + if(isAcross, 0, h * hold) to x + if(isAcross, w, 0), y + if(isAcross, 0, h)
+                group { opacity: art
+                    image cover { at: x - BACK_BLUR, y + h / 2 - w / 2 - BACK_BLUR; size: w + 2 * BACK_BLUR, w + 2 * BACK_BLUR; fit: cover }   // wider than the frame: sharp edges after the blur
+                }
+                group { opacity: plain
+                    DiscArt(x + w / 2, y + h / 2, w * BACK_ART_RADIUS)
+                }
+            }
+        }
+    }
+
+    //  Cover art of the player drop (folded pill), centered at (0, 0), of radius `r`: the round cover art
+    //  (`cover` if `hasArt`, else DiscArt and ♪) that turns while playing (Motion.Spin), and on its edge,
+    //  inside, the progress line `at` (0..1); in the center, a ▶. Line and ▶ carry a soft shadow
+    //  to be read on any cover art. Display only: nothing there is clickable.
+    component PlayerBubble(cover: image, hasArt: bool, isPlaying: bool, at: number, r: number) {
+        //  Change of track: the old cover art fades, the new one appears once loaded (`hasArt`
+        //  false while downloading); the disc and the ♪ only if no cover art comes (`plain`).
+        prop art = 0 ~settle
+        follow art = if(hasArt, 1, 0)
+        prop bare = 0 ~linger
+        follow bare = if(hasArt, 0, 1)
+        let plain = smooth(PLAIN_FROM, PLAIN_TO, bare) * (1 - art)
+        let ringRadius = r - BUBBLE_RING_WIDTH / 2                  // the line, entirely inside the cover art
+        Spin(isPlaying, 0, 0) {
+            group { opacity: plain
+                DiscArt(0, 0, r)
+            }
+            group { opacity: art
+                clip ellipse { at: 0, 0; radius: r }
+                image cover { at: -r, -r; size: 2 * r, 2 * r; fit: cover }
+            }
+        }
+        group { opacity: plain
+            ellipse { at: 0, 0; radius: r * LABEL_RADIUS; color: background }
+            Glyph(Icons.music, sz: ICON_SMALL, tone: green, x: 0, y: 0, ax: ALPHA_MID, ay: ALPHA_MID)
+        }
+        body { color: ink; opacity: ALPHA_STEP
+            arc { at: 0, 0; radius: ringRadius; span: FULL_TURN; width: BUBBLE_RING_WIDTH }
+        }
+        body { color: green; shadow: 0, 0, BUBBLE_SHADE_BLUR, BUBBLE_SHADE
+            arc { at: 0, 0; radius: ringRadius; span: at * FULL_TURN; rotate: at * FULL_TURN / 2; width: BUBBLE_RING_WIDTH }
+        }
+        ShadedGlyph(Icons.play, sz: BUBBLE_PLAY, tone: ink, x: 0, y: 0, ax: ALPHA_MID, ay: ALPHA_MID, shade: BUBBLE_SHADE)
+    }
+}

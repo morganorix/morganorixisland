@@ -1,0 +1,254 @@
+#!/usr/bin/fish
+# Media keys (Hyprland binds): volume, mutes, screen and keyboard brightness; each press opens the Sound
+# (`emit peek 0`), Screen (`emit peek 1`) or Keyboard (`emit peek 2`) page of the menu (`Constants.PEEK`, page chosen by the logic), closed 2 s after the last key.
+# Usage: media-key volume +5%|5%-|stop | mute toggle | microphone_mute toggle | brightness +5%|5%- | keyboard 10+|10-
+
+set TYPE $argv[1]
+set ACTION $argv[2]
+
+# Volume and brightness share one mechanism, per target (`volume` or `brightness`): each step moves the aimed
+# value by the step given as argument, and a single loop per target (loop lock) takes the real value to the
+# aim with a ramp of <TARGET>_STEP_MS per change (each frame placed by the time elapsed, so a slow frame does
+# not stretch it), with a pause of RAMP_PAUSE_MS between frames; a frame is computed <TARGET>_LEAD_MS (about
+# one frame: write and pause) ahead, so that the first one after a step already moves. Aim file: aimed value, process that wrote it
+# (alive until the aim is reached, else the file is stale and the real value counts), value the ramp starts
+# from, maximum, device; written under its lock (flock: freed if the script dies). The real value is read
+# once per ramp, by the step that creates the aim file. A target only defines `read_<target>` and
+# `write_<target>`.
+
+# Volume (percent): the key is given on press (bind without repeat), `stop` on release (`release` bind).
+# The press makes one step; held, one more after HOLD_FIRST_MS then every HOLD_REPEAT_MS, both shorter than
+# VOLUME_STEP_MS so the sound never stops between two steps; HOLD_MAX_STEPS at most if the release never
+# comes (locked screen, lost focus). Press and release are two processes that may run in any order: each
+# notes the start time of its process in its own file, the latest start winning.
+set VOLUME_PRESS $XDG_RUNTIME_DIR/media-key-volume-press
+set VOLUME_RELEASE $XDG_RUNTIME_DIR/media-key-volume-release
+set VOLUME_STEP_MS 350
+set VOLUME_LEAD_MS 65   # `wpctl set-volume` takes ~48 ms
+set HOLD_FIRST_MS 300
+set HOLD_REPEAT_MS 250
+set HOLD_MAX_STEPS 120
+
+# Brightness (raw units): each pulse of the key (one on press, then one per hardware repeat while held) is
+# one step; no timing decides anything. BRIGHTNESS_STEP_MS is longer than the gap between two repeats
+# (~245 ms), so the screen does not stop between them; the pause before the first repeat (hardware delay,
+# ~0.5 s) remains.
+set BRIGHTNESS_STEP_MS 350
+set BRIGHTNESS_LEAD_MS 15
+set RAMP_PAUSE_MS 15
+set -q BACKLIGHT_DIR; or set BACKLIGHT_DIR /sys/class/backlight   # BACKLIGHT_DIR: tests
+set -l here (status dirname)
+set PLEAMAR ($here/engine); or set PLEAMAR pleamar   # no engine: only the menu is not told
+set PEEK_SOUND 0       # pages of `emit peek n` (Bar.plm)
+set PEEK_DISPLAY 1
+set PEEK_KEYBOARD 2
+
+# Opens (or keeps open) the page $argv[1] of the menu.
+function peek
+    $PLEAMAR --say menu "emit peek $argv[1]" >/dev/null 2>&1 &
+end
+
+# Prints the volume, its maximum (percent) and no device; fails if unreadable.
+function read_volume
+    set -l level (wpctl get-volume @DEFAULT_AUDIO_SINK@ | string match -r '^Volume: ([0-9]+[.,][0-9]+)')
+    test -n "$level[2]"; or return 1
+    echo (math "round("(string replace , . -- $level[2])" * 100)") 100 -
+end
+
+# Sets the volume to $argv[1] percent.
+function write_volume
+    wpctl set-volume -l 1.0 @DEFAULT_AUDIO_SINK@ $argv[1]%
+end
+
+# Prints the raw brightness, its maximum and the device; fails if unreadable.
+function read_brightness
+    set -l fields (brightnessctl -m | string split ,)
+    string match -qr '^[0-9]+$' -- "$fields[3]"; and string match -qr '^[0-9]+$' -- "$fields[5]"; or return 1
+    echo $fields[3] $fields[5] $fields[1]
+end
+
+# Sets the raw brightness to $argv[1] (device $argv[2], maximum $argv[3]) and prints it for the menu.
+function write_brightness --argument-names value device maximum
+    set -l file $BACKLIGHT_DIR/$device/brightness
+    if test -w $file
+        echo $value > $file
+    else
+        brightnessctl -q set $value
+    end
+    echo "emit brightnessSeen "(math $value / $maximum)
+end
+
+# Names the aim file of the target $argv[1].
+function aim_file
+    echo $XDG_RUNTIME_DIR/media-key-$argv[1]-aim
+end
+
+# Moves the aim of the target $argv[1] by the step $argv[2] (+5% or 5%-), from the aim of a running ramp,
+# else from the real value; $argv[3]: process of the caller. Run under the aim lock.
+function move_aim --argument-names target change owner
+    set -l file (aim_file $target)
+    set -l state
+    if test -f $file
+        read -a state < $file
+        test -d /proc/$state[2]; or set state
+    end
+    if test -z "$state"
+        set -l real (read_$target | string split ' '); or return 1
+        test -n "$real[1]"; or return 1
+        set state $real[1] - $real[1] $real[2] $real[3]
+    end
+    set -l step (math "round($state[4] * "(string match -r '[0-9]+' -- $change)" / 100)")
+    string match -q -- '*-*' $change; and set step -$step
+    echo (math "min($state[4], max(0, $state[1] + $step))") $owner $state[3..] > $file.new
+    mv $file.new $file
+end
+
+# Takes the target $argv[1] from its value to the aim, a new ramp each time the aim changes, then removes
+# the aim file. Run under the loop lock.
+function ramp --argument-names target
+    set -l file (aim_file $target)
+    set -l duration_name (string upper $target)_STEP_MS
+    set -l duration $$duration_name
+    set -l lead_name (string upper $target)_LEAD_MS
+    set -l lead $$lead_name
+    set -l value; set -l from; set -l goal; set -l start 0
+    while test -f $file
+        read -l aim owner origin maximum device < $file
+        test -n "$value"; or set value $origin
+        if test "$aim" != "$goal"
+            set goal $aim; set from $value; set start (date +%s%3N)
+        end
+        # Share of the ramp done.
+        set -l done (math "min(1, ("(date +%s%3N)" - $start + $lead) / $duration)")
+        set value (math "round($from + ($goal - $from) * $done)")
+        write_$target (math "min($maximum, $value)") $device $maximum
+        if test $done = 1
+            # Removed only if unchanged, under the lock of the callers: no step lost at the end.
+            flock -o $file.lock sh -c 'read -r aim _ < "$1" && [ "$aim" = "$2" ] && rm -f "$1"' sh $file $goal
+            and break
+        end
+        sleep (math $RAMP_PAUSE_MS / 1000)
+    end
+end
+
+# The ramp loop of the target $argv[1]: nothing to do if an earlier one already reached the aim.
+function run_ramp --argument-names target
+    set -l file (aim_file $target)
+    test -f $file; or return 0
+    read -l aim owner origin maximum device < $file
+    # Each brightness frame reaches the menu line by line on a single connection to its socket (socat): the
+    # slider follows step by step, without one `pleamar --say` per step. No socat or socket: final value
+    # only. The volume reaches the menu through PipeWire: nothing to send.
+    # (socat right at the end of the pipe: a fish function there would hold everything until the end.)
+    # Socket folder: engine rule (PLEAMAR_SOCKETS, else $XDG_RUNTIME_DIR/pleamar),
+    # upstream/docs/10-luau-logic.md:214.
+    set -l folder $XDG_RUNTIME_DIR/pleamar; set -q PLEAMAR_SOCKETS; and set folder $PLEAMAR_SOCKETS
+    set -l sink cat
+    test $target = brightness; and command -q socat; and test -S $folder/menu.sock; and set sink socat -u - UNIX-CONNECT:$folder/menu.sock
+    ramp $target | $sink >/dev/null 2>&1
+    if test $target = brightness -a $sink[1] != socat
+        set -l value (cat $BACKLIGHT_DIR/$device/brightness 2>/dev/null; or echo (brightnessctl -m | string split ,)[3])
+        $PLEAMAR --say menu "emit brightnessSeen "(math $value / $maximum) >/dev/null 2>&1 &
+    end
+end
+
+# Adds the step $argv[2] to the target $argv[1] and starts a ramp loop behind it (it waits for a running
+# one, which usually reaches the new aim itself); its process is added to `ramps`. Fails if nothing was aimed.
+function add_step --argument-names target change
+    set -l self (status filename)
+    set -l file (aim_file $target)
+    flock -o $file.lock fish --no-config $self move-aim $target $change $fish_pid; or return 1
+    flock -o $XDG_RUNTIME_DIR/media-key-$target-loop.lock fish --no-config $self run-ramp $target &
+    set -g -a ramps $last_pid
+end
+
+# Waits for the ramps started by this process, which must live until its aim is reached.
+function wait_ramps
+    for process in $ramps
+        wait $process 2>/dev/null
+    end
+end
+
+# Start time of this process (field 22 of its stat file), in clock ticks since boot.
+function start_time
+    set -l fields (string replace -r '^.*\) ' '' < /proc/$fish_pid/stat | string split ' ')
+    echo $fields[20]
+end
+
+# Writes "start time, process" of this process in $argv[1], unless a later one is already there.
+function note_latest --argument-names file time
+    flock -o $file.lock sh -c 'read -r time _ 2>/dev/null < "$1"; [ "${time:-0}" -gt "$2" ] && exit 0; echo "$2 $3" > "$1.new" && mv "$1.new" "$1"' sh $file $time $fish_pid
+end
+
+# True while the press of this process (start time $argv[1]) is the latest one and no release followed it.
+function is_held --argument-names time
+    read -l pressed < $VOLUME_PRESS
+    test "$pressed" = "$time $fish_pid"; or return 1
+    test -f $VOLUME_RELEASE; or return 0
+    read -l released releaser < $VOLUME_RELEASE
+    test $released -lt $time
+end
+
+# One step on press, then the steps of the hold, on a fixed schedule from the press.
+function volume_press --argument-names change
+    set -l next (math (date +%s%3N) + $HOLD_FIRST_MS)
+    set -l time (start_time)
+    note_latest $VOLUME_PRESS $time
+    add_step volume $change; or return 1
+    for count in (seq $HOLD_MAX_STEPS)
+        sleep (math "max(0, $next - "(date +%s%3N)") / 1000")
+        is_held $time; or break
+        set next (math "max($next, "(date +%s%3N)") + $HOLD_REPEAT_MS")
+        add_step volume $change; or break
+        peek $PEEK_SOUND
+    end
+    wait_ramps
+end
+
+if contains -- $TYPE volume brightness
+    if not string match -qr '^(\+[0-9]+%|[0-9]+%[+-])$' -- $ACTION; and not test "$TYPE $ACTION" = "volume stop"
+        echo "media-key : volume +N%|N%-|stop, brightness +N%|N%-" >&2
+        exit 2
+    end
+end
+
+if contains -- $TYPE volume mute microphone_mute
+    # pleamar menu: opens the Sound page (the volume reaches it through PipeWire)
+    peek $PEEK_SOUND
+end
+
+if test $TYPE = "volume"
+    if test $ACTION = stop
+        note_latest $VOLUME_RELEASE (start_time)
+    else
+        volume_press $ACTION
+    end
+
+else if test $TYPE = "mute"
+    wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle
+
+else if test $TYPE = "brightness"
+    # pleamar menu: opens the Screen page
+    peek $PEEK_DISPLAY
+    add_step brightness $ACTION; or exit 1
+    wait_ramps
+
+else if test $TYPE = "move-aim"    # internal: see the locks above
+    move_aim $argv[2..]
+
+else if test $TYPE = "run-ramp"    # internal
+    run_ramp $argv[2]
+
+else if test $TYPE = "microphone_mute"
+    wpctl set-mute @DEFAULT_AUDIO_SOURCE@ toggle
+
+else if test $TYPE = "keyboard"
+    # First keyboard backlight found (dell::, smc::, asus::…); a tenth of its range per press (at least one level)
+    set -l dev (brightnessctl -l -c leds -m | string match -r '^[^,]*::kbd_backlight' | head -n 1)
+    test -n "$dev"; or exit 0
+    set -l b (string split , (brightnessctl -d $dev -m))
+    set -l step (math "max(1, round($b[5] / 10))")
+    brightnessctl -q -d $dev set (string replace -r '^[0-9]+' $step -- $ACTION)
+    $PLEAMAR --say menu "emit peek $PEEK_KEYBOARD" >/dev/null 2>&1 &
+    $PLEAMAR --say menu "emit keyboardBacklightSeen" >/dev/null 2>&1 &
+end

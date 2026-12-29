@@ -1,0 +1,22 @@
+part PageFonts {
+    // Fonts page: font and text size of the menu.
+    page fonts "Fonts" {
+        column pg_fonts { at: PAGE_X, PAGE_Y
+            Page("FONTS", navigateBack) {
+                //  Font: the menu fonts, then the system fonts (Controller/Fonts);
+                //  each one is shown in its own font.
+                FieldRow(Icons.font, "Font") {
+                    Select(fontName, isFontOpen, fontMenu, fontList.count) {
+                        for f in fontList { SelectItem(f.name, f.on, setFont, f.index, face: f.name) }
+                    }
+                }
+                //  Text size (glyphs and heights do not change).
+                FieldRow(Icons.textSize, "Size") {
+                    Select(sizeName, isSizeOpen, sizeMenu, sizeList.count) {
+                        for z in sizeList { SelectItem(z.name, z.on, setSize, z.index) }
+                    }
+                }
+            }
+        }
+    }
+}

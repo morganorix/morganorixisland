@@ -1,0 +1,403 @@
+#!/bin/sh
+# Image library and theme of the menu (src/Service/ThemeLibrary.luau). Everything as JSON on stdout;
+# on error: message on stderr and non-zero code; a failed download also writes its cause on stdout (text, not JSON).
+# Usage: theme list-local              → [{"path","name","thumb"}]: images of ~/Pictures (png, jpg, jpeg, webp) and thumbnails (cache)
+#        theme search URL              → lines: 1st the Wallhaven API answer (search API URL only) on one line, at
+#                                        once, each data entry with "thumb_local": path of its thumbnail if already
+#                                        in the cache, else ""; then, for each missing one as soon as it is on disk,
+#                                        "thumb<TAB>ID<TAB>path" (path empty if the download failed)
+#        theme fetch ID                → {"path","thumb"}: image and thumbnail, kept in the menu cache
+#        theme palette FILE MODE [K] [colors] → {"colors": {"<role>": "#hex"}, "modes": {"dark": {…}, "light": {…}},
+#                                        "sources": ["#hex"…], "count": N}: matugen palette of the image (writes nothing);
+#                                        colors = those of MODE, modes = both (same call); sources = main colors;
+#                                        with "colors": no sources nor count, matugen only once
+#        theme shrink FILE             → {"file": "<path>"}: copy of 640 px at most (cache), redone if the image changes;
+#                                        preview, palette and apply read it (same colors, same index)
+#        theme apply FILE MODE [K]     → next wallpaper ~/Pictures/.current/wall-0.png or wall-1.png (the one current.png
+#                                        does not show), sized to the largest screen, next.png linked to it, colors
+#                                        written by matugen; the shown wallpaper does not change. apply and colors write
+#                                        "user-matugen-failed<TAB>config" if the user's matugen configuration fails
+#        theme colors MODE [K]         → colors only (matugen) from the small copy of ~/Pictures/.current/current.png:
+#                                        no conversion, no next.png; progress "colors", 1 step
+#        theme current                 → {"file": "<path>"}: current wallpaper ~/Pictures/.current/current.png, {"file": null} if none
+#        theme wallpaper [SCREEN]      → next.png becomes current.png, shown by awww: fade on the other screens when
+#                                        the drop covers SCREEN, then at once on SCREEN, hidden by it; no or unknown SCREEN: fade everywhere
+# MODE: dark or light. K: rank (0 to 3, default 0) of the chosen main color (--source-color-index).
+set -u
+PICTURES="$HOME/Pictures"
+CURRENT="$PICTURES/.current"
+CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/pleamar-menu/theme"
+API="https://wallhaven.cc/api/v1"
+TIMEOUT=20
+# awww fade on the screens without the drop, tuned by eye: duration (s), frames per second, Bezier curve (slows at the end).
+WALL_DURATION=0.6
+WALL_FPS=60
+WALL_BEZIER=0,0,.58,1
+# The menu calls `wallpaper` this long (s) before the drop covers its screen (SWAP_MS of Controller/Theme.luau): the time
+# awww takes to read the image, so that the other screens start to fade when the screen is covered.
+WALL_LEAD=0.3
+THUMB=256         # side (px) of the local image thumbnails
+SHRINK=640        # max side (px) of the small copy (preview, palette, apply)
+PROGRESS="${THEME_PROGRESS:-${XDG_DATA_HOME:-$HOME/.local/share}/pleamar/menu/theme-progress.json}"   # folder of the menu scene, read by Controller/Theme (files:)
+# matugen configuration of the menu (its colors only).
+MENU_MATUGEN="${0%/*}/../share/matugen/config.toml"
+WATCHER=""
+TMP=""
+CONFIG_TMP=""
+LIST=""
+TASK=""
+ID=""
+# Error exit during a fetch or apply: final state "failed", so neither bar nor thumbnail
+# stays "in progress".
+on_exit() {
+    status=$?
+    [ -n "$WATCHER" ] && kill "$WATCHER" 2>/dev/null && wait "$WATCHER" 2>/dev/null
+    [ "$status" -ne 0 ] && [ -n "$TASK" ] && progress failed "$ID" 0 0 "" 0 0
+    [ -n "$TMP" ] && rm -f "$TMP"
+    [ -n "$CONFIG_TMP" ] && rm -rf "$CONFIG_TMP"
+    [ -n "$LIST" ] && rm -f "$LIST" "$LIST.map" && rm -f "$CACHE"/*."$$".part
+}
+trap on_exit EXIT
+
+DIE_PREFIX="theme : "
+. "${0%/*}/lib/common.sh"
+need() { command -v "$1" >/dev/null 2>&1 || die 1 "outil absent : $1"; }
+mode_ok() { case "$1" in dark | light) ;; *) die 1 "mode inconnu : $1 (dark ou light)" ;; esac; }
+file_ok() { [ -f "$1" ] || die 1 "image absente : $1"; }
+index_ok() { case "$1" in "" | *[!0-9]*) die 1 "index de couleur invalide : $1" ;; esac; }
+# Safe path for an option: "./" before a relative path that starts with "-".
+safe() { case "$1" in -*) echo "./$1" ;; *) echo "$1" ;; esac; }
+# Sets EXT: extension of an address (lowercase, a-z0-9 only); empty if the last segment has no dot.
+# No subprocess for the usual extensions (called for each image of a page).
+ext_of() {
+    seg=${1##*/}
+    case "$seg" in *.*) EXT=${seg##*.} ;; *) EXT="" ;; esac
+    case "$EXT" in *[!a-z0-9]*) EXT=$(printf '%s' "$EXT" | tr 'A-Z' 'a-z' | tr -cd 'a-z0-9') ;; esac
+}
+
+# Sets MINI: thumbnail path of identifier $1 whose address is $2 (extension of the address, jpg by default).
+thumb_path() { ext_of "$2"; MINI="$CACHE/$1.thumb.${EXT:-jpg}"; }
+
+# progress TASK ID STEP STEPS LABEL DONE TOTAL: state of the running task, written in one go (temporary
+# file then mv) so the menu never reads a half-written file.
+progress() {
+    # A fresh temporary per call: the background sampler (watch_part) and the script do not clash.
+    # pleamar-lint: allow shell-check -- dash and bash have local; without it the variables would be global
+    local p
+    mkdir -p "$(dirname "$PROGRESS")" 2>/dev/null
+    p=$(mktemp "$PROGRESS.XXXXXX") || return 0
+    jq -n --arg task "$1" --arg id "$2" --argjson step "$3" --argjson steps "$4" --arg label "$5" \
+        --argjson 'done' "$6" --argjson total "$7" \
+        '{task: $task, id: $id, step: $step, steps: $steps, label: $label, done: $done, total: $total}' > "$p" 2>/dev/null \
+        && mv -f "$p" "$PROGRESS" || rm -f "$p"
+}
+
+# curl restricted to https, redirections included: the addresses come from the API answer.
+https_curl() { curl --proto '=https' --proto-redir '=https' "$@"; }
+
+# get URL OUTPUT: downloads; download failure → cause on stdout (shown by the menu) and on stderr.
+get() {
+    case "$1" in https://*) ;; *) die 1 "adresse refusée : $1" ;; esac
+    code=$(https_curl -sS --max-time "$TIMEOUT" -o "$2" -w '%{http_code}' "$1")
+    rc=$?
+    case "$rc" in
+        0) case "$code" in
+            200) return 0 ;;
+            429) msg="Wallhaven : trop de requêtes" ;;
+            *) msg="Wallhaven : réponse $code" ;;
+        esac ;;
+        6) msg="Wallhaven : adresse introuvable (réseau coupé ou DNS arrêté)" ;;
+        7) msg="Wallhaven : connexion impossible au serveur" ;;
+        28) msg="Wallhaven : pas de réponse en $TIMEOUT s" ;;
+        *) msg="Wallhaven : erreur réseau (curl $rc)" ;;
+    esac
+    printf '%s\n' "$msg"
+    die 1 "$msg"
+}
+
+# Thumbnail of image $1 in the cache (made once, redone if the image changes); else the image itself.
+mini_of() {
+    key=$(printf '%s %s' "$1" "$(stat -c %Y "$1" 2>/dev/null)" | cksum | cut -d' ' -f1)
+    mini="$CACHE/local-$key.png"
+    if [ ! -s "$mini" ]; then
+        mkdir -p "$CACHE" && magick "$(safe "$1")[0]" -thumbnail "${THUMB}x${THUMB}^" "png:$mini.part" 2>/dev/null \
+            && mv -f "$mini.part" "$mini" || { rm -f "$mini.part"; mini="$1"; }
+    fi
+    printf '%s' "$mini"
+}
+
+# Small copy of image $1 (SHRINK px max, never enlarged) in the cache; fingerprint (sha1) = path + modification
+# date: a changed image gives another copy. Written aside then mv (two parallel calls do not
+# clash). Path of the copy on stdout.
+shrink_of() {
+    file_ok "$1"; need magick
+    key=$(printf '%s %s' "$1" "$(stat -c %Y "$1" 2>/dev/null)" | sha1sum | cut -d' ' -f1)
+    small="$CACHE/shrink/$key.png"
+    if [ ! -s "$small" ]; then
+        mkdir -p "$CACHE/shrink" || die 1 "cache inaccessible"
+        part=$(mktemp "$small.XXXXXX") || die 1 "fichier temporaire impossible"
+        trap 'rm -f "$part"; exit 1' HUP INT TERM   # killed while shrinking: its temporary does not stay
+        magick "$(safe "$1")[0]" -resize "${SHRINK}x${SHRINK}>" "png:$part" 2>/dev/null && mv -f "$part" "$small" \
+            || { rm -f "$part"; die 1 "réduction de l'image impossible : $1"; }
+        trap - HUP INT TERM
+    fi
+    printf '%s' "$small"
+}
+
+list_local() {
+    need jq
+    find "$PICTURES" -maxdepth 1 -type f \( -iname '*.png' -o -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.webp' \) \
+        | sort | while IFS= read -r img; do printf '%s\n%s\n' "$img" "$(mini_of "$img")"; done \
+        | jq -R -n '[inputs] | [range(0; length; 2) as $i | {path: .[$i], name: (.[$i] | split("/") | last), thumb: .[$i + 1]}]'
+}
+
+# Page thumbnails: the list at once, then those missing from the cache (same name as fetch) downloaded by a
+# single parallel curl, each announced as soon as it ends; a failed one is announced empty, without failing
+# the search.
+search() {
+    case "$1" in "$API/search?"*) ;; *) die 1 "adresse refusée" ;; esac
+    need curl; need jq
+    TMP=$(mktemp) || die 1 "fichier temporaire impossible"
+    LIST=$(mktemp) || die 1 "fichier temporaire impossible"
+    get "$1" "$TMP"
+    mkdir -p "$CACHE" || die 1 "cache inaccessible"
+    # Parts left by a killed script (pid in the name, no such process any more); those of a running search stay.
+    for part in "$CACHE"/*.part; do
+        pid=${part%.part}; pid=${pid##*.}
+        case "$pid" in "" | *[!0-9]*) continue ;; esac
+        kill -0 "$pid" 2>/dev/null || rm -f "$part"
+    done
+    jq -r '.data[]? | select((.id | type) == "string" and (.thumbs.large | type) == "string") | [.id, .thumbs.large] | @tsv' "$TMP" \
+        2>/dev/null > "$LIST" || : > "$LIST"
+    : > "$LIST.map"
+    tab=$(printf '\t')
+    set --
+    while IFS="$tab" read -r id url; do
+        case "$id" in "" | *[!A-Za-z0-9]*) continue ;; esac
+        case "$url" in https://*) ;; *) continue ;; esac
+        thumb_path "$id" "$url"
+        if [ -s "$MINI" ]; then printf '%s\t%s\n' "$id" "$MINI" >> "$LIST.map"
+        else set -- "$@" -o "$MINI.$$.part" "$url"
+        fi
+    done < "$LIST"
+    jq -c --rawfile m "$LIST.map" '($m | split("\n") | map(select(. != "") | split("\t") | {(.[0]): .[1]}) | add // {}) as $map
+        | if (.data | type) == "array" then .data |= map(.thumb_local = ($map[.id? // ""] // "")) else . end' "$TMP" 2>/dev/null \
+        || cat "$TMP"
+    [ $# -eq 0 ] && return 0
+    # One line per ended transfer on stderr (unbuffered): curl exit code and file.
+    https_curl -s --fail --parallel --max-time "$TIMEOUT" -w '%{stderr}%{exitcode} %{filename_effective}\n' "$@" 2>&1 >/dev/null \
+        | while read -r rc part; do
+            case "$part" in *."$$".part) ;; *) continue ;; esac
+            MINI=${part%."$$".part}
+            id=${MINI##*/}; id=${id%%.*}
+            if [ "$rc" = 0 ] && [ -s "$part" ]; then mv -f "$part" "$MINI"; else rm -f "$part"; MINI=""; fi
+            printf 'thumb\t%s\t%s\n' "$id" "$MINI"
+        done
+}
+
+# watch_part ID FILE TOTAL: bytes received in FILE, every 0.2 s, out of TOTAL (fetch progress).
+watch_part() {
+    trap 'rm -f "$p"; exit 0' TERM   # killed between jq and mv: its temporary does not stay
+    while :; do
+        n=$(stat -c %s "$2" 2>/dev/null || echo 0)
+        progress fetch "$1" 1 1 "" "$n" "$3"
+        sleep 0.2
+    done
+}
+
+# Downloads URL $1 to $2 (written aside, then replaces).
+download() {
+    TMP="$2.part"
+    get "$1" "$TMP"
+    mv -f "$TMP" "$2" && TMP=""
+}
+
+fetch() {
+    case "$1" in "" | *[!A-Za-z0-9]*) die 1 "identifiant invalide : $1" ;; esac
+    need curl; need jq
+    TASK=fetch; ID=$1
+    mkdir -p "$CACHE" || die 1 "cache inaccessible"
+    meta="$CACHE/$1.json"
+    if [ ! -f "$meta" ]; then TMP="$meta.part"; get "$API/w/$1" "$TMP" && mv -f "$TMP" "$meta" && TMP=""; fi
+    full=$(jq -r '.data.path // empty' "$meta"); thumb=$(jq -r '.data.thumbs.large // empty' "$meta")
+    [ -n "$full" ] && [ -n "$thumb" ] || { rm -f "$meta"; die 1 "Wallhaven : réponse sans image"; }
+    ext_of "$full"
+    img="$CACHE/$1.${EXT:-jpg}"
+    thumb_path "$1" "$thumb"
+    mini=$MINI
+    if [ ! -s "$img" ]; then
+        total=$(jq -r '.data.file_size // 0 | floor' "$meta" 2>/dev/null) || total=0
+        [ "$total" -gt 0 ] 2>/dev/null || total=$(https_curl -sSIL --max-time "$TIMEOUT" "$full" 2>/dev/null \
+            | tr -d '\r' | awk 'tolower($1) == "content-length:" { n = $2 } END { print n + 0 }')
+        watch_part "$1" "$img.part" "${total:-0}" & WATCHER=$!
+        download "$full" "$img"
+        kill "$WATCHER" 2>/dev/null; wait "$WATCHER" 2>/dev/null; WATCHER=""
+        progress fetch "$1" 1 1 "" "${total:-0}" "${total:-0}"
+    else
+        # Already cached: short progress up to 100 % so the animation plays at each choice. Not under
+        # 0.3 s: the menu rereads the file every 250 ms (files.watch), a shorter step would be skipped.
+        size=$(stat -c %s "$img" 2>/dev/null) || size=1
+        for n in 0 1 2; do progress fetch "$1" 1 1 "" $((size * n / 3)) "$size"; sleep 0.3; done
+        progress fetch "$1" 1 1 "" "$size" "$size"
+    fi
+    TASK=""   # image received: a missed thumbnail is not a failed import
+
+    [ -s "$mini" ] || download "$thumb" "$mini"
+    jq -n --arg path "$img" --arg thumb "$mini" '{path: $path, thumb: $thumb}'
+}
+
+palette() {
+    index=${3:-0}
+    mode_ok "$2"; file_ok "$1"; index_ok "$index"; need matugen; need jq
+    img=$(shrink_of "$1") || exit 1
+    out=$(matugen -c "$MENU_MATUGEN" image "$img" --dry-run -j hex -m "$2" --prefer=saturation --source-color-index "$index") || die 1 "matugen a échoué"
+    colors=$(echo "$out" | jq --arg m "$2" '.colors | {colors: map_values(.[$m].color),
+        modes: {dark: map_values(.dark.color), light: map_values(.light.color)}}') || die 1 "palette illisible"
+    if [ "${4:-}" = colors ]; then echo "$colors"; return; fi
+    sources=$(matugen -c "$MENU_MATUGEN" image "$img" --show-source-colors --prefer=saturation) || die 1 "matugen a échoué"
+    echo "$sources" | jq -R 'select(startswith("#"))' | jq -s --argjson c "$colors" '$c + {sources: ., count: length}'
+}
+
+# Sets MENU_CONFIG: the matugen configuration that writes the palette where the engine reads it. matugen expands
+# no variable in output_path: with XDG_DATA_HOME set, a temporary copy of the configuration names that folder.
+menu_config() {
+    MENU_CONFIG=$MENU_MATUGEN
+    [ -n "${XDG_DATA_HOME:-}" ] || return 0
+    case "$XDG_DATA_HOME" in /*) data=$XDG_DATA_HOME ;; *) data=$PWD/$XDG_DATA_HOME ;; esac
+    CONFIG_TMP=$(mktemp -d) || die 1 "fichier temporaire impossible"
+    MENU_CONFIG=$CONFIG_TMP/config.toml
+    # Escaped for a quoted TOML string.
+    output=$(printf '%s' "$data/pleamar/menu/palette.json" | sed 's/\\/\\\\/g; s/"/\\"/g')
+    cp "${MENU_MATUGEN%/*}/menu.json" "$CONFIG_TMP/" \
+        && OUTPUT="$output" awk '/^output_path = / { print "output_path = \"" ENVIRON["OUTPUT"] "\""; next } { print }' \
+            "$MENU_MATUGEN" > "$MENU_CONFIG" || die 1 "configuration matugen impossible"
+}
+
+# write_colors IMAGE MODE K: the menu colors (failure: exit 1), then, if the user has a matugen configuration,
+# the colors of their other applications (failure: the menu colors are already written, so success, with a
+# "user-matugen-failed<TAB>config" line on stdout that the menu turns into a warning).
+write_colors() {
+    menu_config
+    matugen -c "$MENU_CONFIG" image "$1" -m "$2" --prefer=saturation --source-color-index "$3" >/dev/null || die 1 "matugen a échoué"
+    set -- "$1" "$2" "$3" "${XDG_CONFIG_HOME:-$HOME/.config}/matugen/config.toml"
+    [ -f "$4" ] || return 0
+    matugen -c "$4" image "$1" -m "$2" --prefer=saturation --source-color-index "$3" >/dev/null \
+        || printf 'user-matugen-failed\t%s\n' "$4"
+}
+
+# Largest native resolution of the plugged screens (WxH), empty if unknown.
+screen_size() {
+    cat /sys/class/drm/card*-*/modes 2>/dev/null | awk -Fx '$1 > w { w = $1 } $2 + 0 > h { h = $2 + 0 } END { if (w && h) print w "x" h }'
+}
+
+# convert_image SOURCE DEST SIZE: shrinks SOURCE to cover SIZE then center-crops it to exactly SIZE
+# (empty: as is) and writes it as PNG. Smaller than SIZE: neither enlarged (">") nor padded (-crop, not -extent).
+# The step 1 bar follows `magick -monitor` (readings cut by \r). RESIZE_SHARE: share of the shrink
+# in the step (%), writing the PNG makes the rest. Compression 1: same image, written faster.
+# The rest of stderr passes through.
+RESIZE_SHARE=60
+convert_image() {
+    { magick "$(safe "$1")[0]" -monitor ${3:+-resize "$3^>" -gravity center -crop "$3+0+0" +repage} -define png:compression-level=1 "png:$2" 2>&1 >/dev/null; echo "status $?"; } \
+        | awk -v share="$RESIZE_SHARE" 'BEGIN { RS = "[\r\n]"; last = -1 }
+            /^status [0-9]+$/ { print; fflush(); next }
+            match($0, /[0-9]+ of [0-9]+, [0-9]+% complete$/) {
+                split(substr($0, RSTART), f, " "); n = f[1]; m = f[3] + 0
+                part = (m > 1) ? n / (m - 1) : 1
+                at = /^Resize\// ? share * part : /^Save\// ? share + (100 - share) * part : last
+                if (int(at) > last) { last = int(at); print "at", last; fflush() }
+                next }
+            NF { print > "/dev/stderr" }' \
+        | while read -r what v; do
+            case $what in
+                at) progress apply "" 1 3 "Converting the image" "$(printf '%d.%02d' $((v / 100)) $((v % 100)))" 3 ;;
+                status) exit "$v" ;;
+            esac
+        done
+}
+
+apply() {
+    index=${3:-0}
+    mode_ok "$2"; file_ok "$1"; index_ok "$index"; need matugen; need magick
+    mkdir -p "$CURRENT" || die 1 "dossier du fond inaccessible"
+    TASK=apply; ID=""
+    TMP=$(mktemp --suffix=.png "$CURRENT/.new.XXXXXX") || die 1 "fichier temporaire impossible"
+    progress apply "" 1 3 "Converting the image" 0 3
+    # Shrunk once to cover the largest plugged screen, then center-cropped to its size (never enlarged).
+    size=$(screen_size)
+    convert_image "$1" "$TMP" "$size" || die 1 "conversion de l'image impossible"
+    small=$(shrink_of "$1") || exit 1   # the preview copy: same colors for the same index
+    progress apply "" 2 3 "Computing the colors" 1 3
+    write_colors "$small" "$2" "$index"
+    # The current wallpaper stays: the new one waits until the drop covers the screen (theme wallpaper). Two files take
+    # turns: the new wallpaper has another name than the shown one. next.png: link to it.
+    progress apply "" 3 3 "Setting the wallpaper" 2 3
+    slot=0; [ "$CURRENT/wall-0.png" -ef "$CURRENT/current.png" ] && slot=1
+    mv -f "$TMP" "$CURRENT/wall-$slot.png" && TMP="" || die 1 "fond suivant impossible"
+    ln -f "$CURRENT/wall-$slot.png" "$CURRENT/next.png" || die 1 "fond suivant impossible"
+    progress apply "" 3 3 "Setting the wallpaper" 3 3
+}
+
+# colors MODE [K]: same wallpaper, other colors. Small copy of current.png (the one the current wallpaper
+# preview shows: same colors for the same index). No current.png or matugen fails: final state failed (trap).
+colors() {
+    index=${2:-0}
+    mode_ok "$1"; index_ok "$index"; need matugen; need magick
+    TASK=colors; ID=""
+    file_ok "$CURRENT/current.png"
+    progress colors "" 1 1 "Computing the colors" 0 1
+    small=$(shrink_of "$CURRENT/current.png") || exit 1
+    write_colors "$small" "$1" "$index"
+    progress colors "" 1 1 "Computing the colors" 1 1
+}
+
+# show OUTPUTS TYPE: awww shows current.png on OUTPUTS (comma-separated names; empty: all)
+# with transition TYPE (none: at once). awww returns without waiting for the transition to end. On failure: message, code 1.
+show() {
+    # pleamar-lint: allow shell-check -- dash and bash have local; without it the variables would be global
+    local outs=$1 type=$2 err
+    err=$(awww img ${outs:+-o "$outs"} --transition-type "$type" --transition-duration "$WALL_DURATION" \
+        --transition-fps "$WALL_FPS" --transition-bezier "$WALL_BEZIER" "$CURRENT/current.png" 2>&1 >/dev/null) \
+        || { echo "theme : awww injoignable : ${err:-sans message}" >&2; return 1; }
+}
+
+# wallpaper [SCREEN]: WALL_LEAD before the drop covers the screen, next.png (link to wall-0.png or wall-1.png) replaces
+# current.png, shown by awww:
+# fade on the other screens, and at once on SCREEN (the menu screen), never before the drop covers it; no
+# SCREEN, or SCREEN missing from `awww query`: fade on all. The other file (old wallpaper) is removed. No next.png: nothing.
+wallpaper() {
+    # pleamar-lint: allow shell-check -- dash and bash have local; without it the variables would be global
+    local names others fading
+    [ -f "$CURRENT/next.png" ] || return 0
+    need awww; need jq
+    mv -f "$CURRENT/next.png" "$CURRENT/current.png" || die 1 "mise en place du fond impossible"
+    # The old wallpaper is no longer kept on disk: only the file current.png shows remains.
+    for f in "$CURRENT/wall-0.png" "$CURRENT/wall-1.png"; do
+        [ -e "$f" ] && ! [ "$f" -ef "$CURRENT/current.png" ] && rm -f "$f"
+    done
+    # awww screens (JSON format: man awww-query).
+    names=$(awww query -j 2>&1) || die 1 "awww injoignable : ${names:-sans message}"
+    names=$(printf '%s' "$names" | jq -r '.[][]?.name // empty' 2>/dev/null)
+    if [ -n "$1" ] && printf '%s\n' "$names" | grep -qxF -- "$1"; then
+        others=$(printf '%s\n' "$names" | grep -vxF -- "$1" | paste -sd, -)
+        { [ -z "$others" ] || show "$others" fade 2>/dev/null; } &
+        fading=$!
+        sleep "$WALL_LEAD"
+        show "$1" none || exit 1
+        wait "$fading" || die 1 "awww n'a pas changé le fond des autres écrans"
+    else
+        show "" fade || exit 1
+    fi
+}
+
+case "${1:-}" in
+    list-local) list_local ;;
+    search) search "${2:-}" ;;
+    fetch) fetch "${2:-}" ;;
+    palette) palette "${2:-}" "${3:-}" "${4:-}" "${5:-}" ;;
+    shrink) need jq; small=$(shrink_of "${2:-}") || exit 1; jq -cn --arg file "$small" '{file: $file}' ;;
+    apply) apply "${2:-}" "${3:-}" "${4:-}" ;;
+    colors) colors "${2:-}" "${3:-}" ;;
+    current) need jq; if [ -f "$CURRENT/current.png" ]; then jq -cn --arg file "$CURRENT/current.png" '{file: $file}'; else echo '{"file":null}'; fi ;;
+    wallpaper) wallpaper "${2:-}" ;;
+    *) echo "usage : theme list-local | search URL | fetch ID | shrink FICHIER | palette FICHIER MODE [K] [colors] | apply FICHIER MODE [K] | colors MODE [K] | current | wallpaper [ÉCRAN]" >&2; exit 2 ;;
+esac

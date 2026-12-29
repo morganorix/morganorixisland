@@ -1,0 +1,18 @@
+part PageDefaultApps {
+    // Default apps page: the application chosen for each usage.
+    page defaultApps "Default apps" {
+        column pg_default_apps { at: PAGE_X, PAGE_Y
+            Page("DEFAULT APPS", navigateBack) {
+                //  One drop-down list per usage; only one open at a time (src/Controller/DefaultApps.luau).
+                for d in defs {
+                    FieldRow(Icons.apps, d.name) {
+                        Select(d.current, d.isOpen, defMenu, d.options.count, arg: d.index,
+                               isWaiting: d.isWaiting, isSeen: open and view == defaultApps) {
+                            for o in d.options { SelectItem(o.name, o.on, defPick, o.index) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

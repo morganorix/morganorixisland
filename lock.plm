@@ -1,0 +1,190 @@
+language 0.17
+// Lock screen: a second program, apart from the menu (a crash of one does not touch the other).
+// Never run it to try it: it locks the real session. Logic: lock.luau (src/Controller/Lock).
+
+import "src/View/Theme/Tokens.plm"
+import "src/View/Theme/Motion.plm"
+import "src/View/Theme/Drip.plm"
+import "src/View/Component/Surfaces.plm"
+import "src/View/Widget/Lock.plm"
+import "src/View/Widget/Workspaces.plm"
+import "src/View/Layout/LockReturn.plm"
+import "translations/fr.plm"
+
+scene LockScreen {
+    surface { size: 1, 1; anchor: top_left; level: background }
+
+    permissions {
+        run: "printenv XDG_RUNTIME_DIR", "touch", "rm -f", "bin/theme current", "bin/auth-tries", "bin/session", "notify-send"
+        services: "auth", "files", "workspaces", "env"
+    }
+
+    fact isLocked = true                 // the lock surface exists (Controller/Lock releases it)
+    fact isLockWaiting = true            // the surface waits: image of the entrance (1 s at most), or photo behind the curtain
+    fact isLockCurtained = false         // a curtain hides the screen (Controller/LockLandscape)
+    measure lockEntranceReady            // width above 0 once that image is decoded
+    text lockEntrance = ""               // image of the screen taken before locking (Controller/LockLandscape)
+    image lockCapture = from lockEntrance, 0, 0
+    // the entrance, the opening played backwards (Controller/LockBubble)
+    fact isLockEntering = false          // the bar is becoming the bubble
+    fact lockCaptureShown = 1            // opacity of the capture
+    fact lockButtonsShown = 3            // session buttons that have started to rise
+    fact isLockButtonsPosed = true       // the last one is in place
+    fact isLockEntranceExpired = false   // the scene drops an entrance the logic never ended
+    fact lockState: resting | checking | refused | blocked | opening = resting
+    fact isMarkCleared = false           // opening done: the program may end
+    fact lockSecondsLeft = 0             // blocked account: seconds left, 0 without count (Controller/Lock)
+    text password = ""
+    text hour = ""                       // "02:50" (Controller/Clock)
+    text today = ""                      // short date, written by Clock for the bar (not shown here)
+    text longDate = ""                   // "lundi 28 décembre"
+    text languageSystem = ""             // the system language, kept across a hot reload
+    text lockPhoto = ""                  // current wallpaper (Controller/LockLandscape), "" if none
+    image lockShot = from lockPhoto, 0, 0
+    measure lockPhotoReady               // width above 0 once that image is decoded
+    fact isLockPhotoMissing = false      // no wallpaper to wait for (Controller/LockLandscape)
+    fact isLockPhotoLate = false         // the surface opened before the photo: it fades in when it comes
+
+    // the largest monitor, told to Controller/LockBubble
+    fact lockScreenWidth = 1920
+    fact lockScreenHeight = 1080
+    // the bubble (Controller/LockBubble): place from the screen centre, in reference units
+    fact lockBubbleX = 0
+    fact lockBubbleY = 0
+    fact lockBubbleShakeX = 0
+    fact lockBubbleShakeY = 0
+    fact lockBubbleRadius = 0              // 0: no bubble
+    // while checking the logic is busy: the scene moves the bubble (units per second, at most so long)
+    fact lockBubbleDriftX = 0
+    fact lockBubbleDriftY = 0
+    fact lockBubbleDriftLimitX = 0
+    fact lockBubbleDriftLimitY = 0
+    fact lockBubbleRedness = 0
+    fact lockBubbleModeTwo = 0
+    fact lockBubbleModeThree = 0
+    fact lockBubbleModeFive = 0
+    fact lockBubbleModeEight = 0
+    fact lockBubbleTongueTip = 0           // both coordinates packed
+    fact lockBubbleTongue = 0
+    fact lockBubbleWave = 0                // clock of the ripples of the anger
+    fact lockWrongShown = 0                // the refusal message takes the place of the date
+    fact lockCountShown = 0                // the countdown, once the blocked bubble is in place
+
+    // the opening (Controller/LockBubble): places in screen pixels, sizes of the bar as shares
+    fact lockOpenAge = 0
+    fact lockOpenRadius = 0
+    fact lockOpenSeed = 0
+    fact lockOpenOrigin = 0
+    fact lockOpenRallyX = 0
+    fact lockOpenRallyY = 0
+    fact lockOpenTravel = 0
+    fact lockOpenSlide = 0
+    fact lockOpenStretch = 0
+    fact lockOpenPill = 0
+    fact lockOpenGrowX = 0
+    fact lockOpenGrowY = 0
+    fact lockOpenLeaving = 0
+    fact lockOpenDots = 0
+    fact lockOpenBurst = 0
+    prop dropRun = 0                 // clock of the theme drop of the pill (Drip.plm): it never falls here
+
+    // the workspace dots of the bar (Controller/Workspaces), as in menu.plm
+    fact wsa = 0
+    model slots max 5 { id: number; state: number; isUsed: bool = false }
+    event workspaceSwitch ->
+    event lockDotPress               // the dots do nothing here
+
+    // The bubble swells while the password is checked (the logic is busy then: the scene does it).
+    prop lockBubbleSwell = 0 ~settle
+    follow lockBubbleSwell = if(lockState == checking, LOCK_BUBBLE_SWELL, 0)
+
+    // A photo that comes after the loading limit fades in; otherwise it is whole under the loading veil.
+    prop lockPhotoShown = 0 ~settle
+    follow lockPhotoShown = if(lockPhotoReady.width > 0, 1, 0)
+
+    let isEntering = isLockEntering and not isLockEntranceExpired
+    // an entrance the logic never ended leaves the opening facts half way: the screen at rest is drawn instead
+    let isEntryStale = isLockEntranceExpired and lockState != opening
+    let openLeaving = if(isEntryStale, 0, lockOpenLeaving)
+    let openAge = if(isEntryStale, 0, lockOpenAge)
+    // no fade of a photo already there when the surface opens, nor while the capture leaves it
+    let photoShown = if(lockPhotoReady.width <= 0, 0, if(lockEntrance != "" or not isLockPhotoLate, 1, lockPhotoShown))
+
+    // Whatever the logic does: the surface opens, and the entrance ends.
+    on change time > 1 while isLockWaiting and not isLockCurtained { isLockWaiting = false }
+    on change lockEntranceReady.width > 0 while lockEntranceReady.width > 0 { isLockWaiting = false }
+    on change time > LOCK_ENTRANCE_GUARD { isLockEntranceExpired = true }
+
+    // Behind the curtain, the surface waits for the photo (width 0 while it is not decoded), LOCK_PHOTO_WAIT at most.
+    on change lockPhotoReady.width > 0 while lockPhotoReady.width > 0 and isLockCurtained { isLockWaiting = false }
+    on change isLockPhotoMissing while isLockPhotoMissing and isLockCurtained { isLockWaiting = false }
+    on change time > LOCK_PHOTO_WAIT while isLockWaiting { isLockWaiting = false }
+    on change isLockWaiting while not isLockWaiting and lockPhotoReady.width <= 0 { isLockPhotoLate = true }
+
+    // = the `size:` of surface lockScreen (the engine wants literals there)
+    let LOCK_SURFACE_WIDTH = 600
+    let LOCK_SURFACE_HEIGHT = 300
+    let LOCK_FIELD_WIDTH = 200
+    // told to Controller/LockBubble, which places the pointer in the sheet (set once locked)
+    fact lockSheetWidth = 0
+    fact lockSheetHeight = 0
+
+    // What is shown of the bubble: where the logic put it, moved by the scene since the check started.
+    fact lockDriftStart = 0
+    fact isLockDrifting = false          // `lockDriftStart` is that of the current check
+    on change lockState while lockState == checking { lockDriftStart = time; isLockDrifting = true }
+    on change lockState while lockState != checking { isLockDrifting = false }
+    let lockDrifted = if(isLockDrifting and lockState == checking, max(time - lockDriftStart, 0), 0)
+    prop lockBubbleShownX = 0 ~0ms
+    prop lockBubbleShownY = 0 ~0ms
+    follow lockBubbleShownX = lockBubbleX + lockBubbleDriftX * min(lockDrifted, lockBubbleDriftLimitX)
+    follow lockBubbleShownY = lockBubbleY + lockBubbleDriftY * min(lockDrifted, lockBubbleDriftLimitY)
+
+    event lockSubmit ->                  // the field is validated
+    event lockHeld ->                    // the compositor confirms the lock
+    event sessionAct ->                  // a session button held: rank in Session.ACTIONS
+    event collapse                       // said by Controller/Session, nothing to fold here
+
+    on submit password while lockState != checking { emit lockSubmit }
+
+    // Never ends while the lock is held.
+    on change lock.held while not lock.held and lockState == opening and isMarkCleared { quit }
+    on change isMarkCleared while not lock.held and lockState == opening and isMarkCleared { quit }
+
+    // The engine handles images and texts one at a time, in the order asked: this text is measured only once
+    // the capture before it is decoded. The capture does not depend on the wait: `show:` false would not ask
+    // for it, while the text is laid out anyway. It is freed after the entrance.
+    image lockCapture { at: 0, 0; size: 1, 1; show: not isLockEntranceExpired }
+    text lockEntrance { at: 0, 0; size: LOCK_UNSEEN_TEXT; measure: lockEntranceReady }   // pleamar-lint: allow text-roles -- decode signal, not interface text
+    // same signal for the wallpaper
+    image lockShot { at: 0, 0; size: 1, 1; show: lockPhotoReady.width <= 0 or not lock.held }
+    text lockPhoto { at: 0, 0; size: LOCK_UNSEEN_TEXT; measure: lockPhotoReady }   // pleamar-lint: allow text-roles -- decode signal, not interface text
+
+    surface lockScreen {
+        kind: lock
+        size: 600, 300
+        open: isLocked and not isLockWaiting
+
+        on change lock.held while lock.held { focus password; emit lockHeld; lockSheetWidth = LOCK_SURFACE_WIDTH; lockSheetHeight = LOCK_SURFACE_HEIGHT; lockScreenWidth = lockScreen.width; lockScreenHeight = lockScreen.height }
+        on change lockState while lockState == refused { focus password }
+        on focus { focus password }
+        on change lockScreen.width { lockScreenWidth = lockScreen.width }
+        on change lockScreen.height { lockScreenHeight = lockScreen.height }
+
+        LockBackdrop(LOCK_SURFACE_WIDTH, LOCK_SURFACE_HEIGHT, lockScreen.width, lockScreen.height, lockShot, photoShown, leaving: openLeaving, bubbleX: lockBubbleShownX, bubbleY: lockBubbleShownY)
+        LockClock(LOCK_SURFACE_WIDTH, LOCK_SURFACE_HEIGHT, lockScreen.width, lockScreen.height, hour, longDate, bubbleX: lockBubbleShownX, bubbleY: lockBubbleShownY, shakeX: lockBubbleShakeX, shakeY: lockBubbleShakeY, radius: lockBubbleRadius + lockBubbleSwell, wrongShown: lockWrongShown, leaving: openLeaving, age: openAge)
+        group { show: lockState != opening and not isEntering
+            LockBubble(LOCK_SURFACE_WIDTH, LOCK_SURFACE_HEIGHT, lockScreen.width, lockScreen.height, lockBubbleShownX, lockBubbleShownY, lockBubbleShakeX, lockBubbleShakeY, lockBubbleRadius + lockBubbleSwell, lockBubbleModeTwo, lockBubbleModeThree, lockBubbleModeFive, lockBubbleModeEight, lockBubbleTongueTip, lockBubbleTongue, lockBubbleWave, lockBubbleRedness)
+        }
+        LockCountdown(LOCK_SURFACE_WIDTH, LOCK_SURFACE_HEIGHT, lockScreen.width, lockScreen.height, lockBubbleShownX, lockBubbleShownY, lockSecondsLeft, lockCountShown)
+        LockButtons(LOCK_SURFACE_WIDTH, LOCK_SURFACE_HEIGHT, lockScreen.width, lockScreen.height, sessionAct, isShut: lockState == opening or not (isLockButtonsPosed or isLockEntranceExpired), leaving: if(isEntering, 0, smooth(0, LOCK_BUTTONS_GONE, openAge)), arrived: if(isLockEntranceExpired, LOCK_BUTTON_COUNT, lockButtonsShown))
+        LockReturn(LOCK_SURFACE_WIDTH, LOCK_SURFACE_HEIGHT, lockScreen.width, lockScreen.height, lockState == opening or isEntering, lockOpenAge, lockOpenRadius + lockBubbleSwell, lockOpenSeed, lockOpenOrigin, lockOpenBurst, lockOpenRallyX, lockOpenRallyY, lockOpenTravel, lockOpenGrowX, lockOpenGrowY, lockOpenDots, wsa, lockOpenStretch, lockOpenPill, lockOpenSlide) {
+            WorkspaceRow(DOT_STEP) { for s in slots { WorkspaceDot(s, lockDotPress, isInert: true) } }
+        }
+        // the screen as it was, over everything, then fading onto the lock screen
+        image lockCapture { at: 0.5 * (LOCK_SURFACE_WIDTH - lockScreen.width), 0.5 * (LOCK_SURFACE_HEIGHT - lockScreen.height)
+                            size: lockScreen.width, lockScreen.height; fit: cover; opacity: lockCaptureShown
+                            show: lockEntrance != "" and lockCaptureShown > 0 and not isLockEntranceExpired }
+        input password { at: LOCK_SURFACE_WIDTH / 2, LOCK_SURFACE_HEIGHT / 2; width: LOCK_FIELD_WIDTH; size: LOCK_UNSEEN_TEXT; color: ink; opacity: 0; secret: true; agent: no }
+    }
+}

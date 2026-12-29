@@ -1,0 +1,153 @@
+// Large player: the equalizer curve (Controller/Equalizer) and its handles, one per band.
+
+import "../Theme/Tokens.plm"
+import "../Theme/Type.plm"
+import "../Theme/Motion.plm"
+import "../Component/Surfaces.plm"
+
+library EqualizerUi {
+    let EQUALIZER_BANDS = 6                // bands (src/Model/EqualizerPresets.FREQS)
+    let EQUALIZER_SPANS = EQUALIZER_BANDS - 1     // intervals between two bands
+    let EQUALIZER_BAND_3 = 3                   // ranks of bands 3 to 5 (abscissas; also Page/PlayerDeck)
+    let EQUALIZER_BAND_4 = 4
+    let EQUALIZER_BAND_5 = 5
+    let EQUALIZER_HEIGHT = 190                  // height of the frame
+    let EQUALIZER_CORNER = 12
+    let EQUALIZER_PANEL_ALPHA = 60%            // background of the frame: dark, the page shows through
+    let EQUALIZER_PAD_X = 40               // first and last band, from the edges
+    let EQUALIZER_TOP = 0.08               // +12 dB (share of the height)…
+    let EQUALIZER_BOTTOM = 0.82            // …-12 dB
+    let EQUALIZER_LABEL_Y = 0.93           // frequencies
+    let EQUALIZER_SCALE_X = SPACE_MEDIUM           // "+12", "-12", on the left
+    let EQUALIZER_DASHES = 14              // dashes of a vertical guide
+    let EQUALIZER_DASH = 0.45              // share of a step that is drawn
+    let EQUALIZER_GUIDE_ALPHA = 14%
+    let EQUALIZER_ZERO_ALPHA = 22%             // 0 dB line
+    let EQUALIZER_STROKE = 2.5             // stroke of the curve
+    let EQUALIZER_TIDE_ALPHA = 42%             // tide under the curve, fading downward
+    let EQUALIZER_KNOB_RADIUS = 6               // hollow handle…
+    let EQUALIZER_KNOB_HELD_RADIUS = 10         // …full and larger while dragged
+    let EQUALIZER_KNOB_WIDTH = 2               // its ring
+    let EQUALIZER_HIT_WIDTH = 44               // grabbable width of a band
+    let EQUALIZER_TIP_WIDTH = 54               // bubble of the gain, above the held handle
+    let EQUALIZER_TIP_HEIGHT = 20
+    let EQUALIZER_TIP_UP = 26
+    let CATMULL_ROM_DIVISOR = 6                    // Catmull-Rom → quadratic (see EqualizerCurve)
+    let QUAD_TANGENT_WEIGHT = 3
+    let QUAD_DIVISOR = 4
+
+    //  Equalizer curve, `w` × `h`: dark frame, +12 / -12 scale on the left, dashed guides at each
+    //  band, 0 dB line, smooth green curve through the six levels `l0`…`l5` (0..1, the middle = 0 dB), green tide
+    //  below fading downward. The levels slide on `settle` (no bounce), only when they
+    //  change. The handles (EqualizerHandle, one per band) are placed by the caller, in the slot.
+    component EqualizerCurve(l0: number, l1: number, l2: number, l3: number, l4: number, l5: number,
+                             w: number = PAGE_WIDTH, h: number = EQUALIZER_HEIGHT) {
+        prop level0 = 0.5 ~settle
+        prop level1 = 0.5 ~settle
+        prop level2 = 0.5 ~settle
+        prop level3 = 0.5 ~settle
+        prop level4 = 0.5 ~settle
+        prop level5 = 0.5 ~settle
+        follow level0 = clamp(l0, 0, 1)
+        follow level1 = clamp(l1, 0, 1)
+        follow level2 = clamp(l2, 0, 1)
+        follow level3 = clamp(l3, 0, 1)
+        follow level4 = clamp(l4, 0, 1)
+        follow level5 = clamp(l5, 0, 1)
+        let span = h * (EQUALIZER_BOTTOM - EQUALIZER_TOP)
+        let step = (w - 2 * EQUALIZER_PAD_X) / EQUALIZER_SPANS
+        let x0 = EQUALIZER_PAD_X
+        let base = h * EQUALIZER_BOTTOM
+        let y0 = base - level0 * span
+        let y1 = base - level1 * span
+        let y2 = base - level2 * span
+        let y3 = base - level3 * span
+        let y4 = base - level4 * span
+        let y5 = base - level5 * span
+        //  Smooth curve (Catmull-Rom) in quadratic segments: slope at each band = gap of its neighbors / CATMULL_ROM_DIVISOR;
+        //  control point of segment i = (2 (y_i + y_i+1) + QUAD_TANGENT_WEIGHT (t_i − t_i+1)) / QUAD_DIVISOR, in the middle in x.
+        let tangent0 = (y1 - y0) / CATMULL_ROM_DIVISOR
+        let tangent1 = (y2 - y0) / CATMULL_ROM_DIVISOR
+        let tangent2 = (y3 - y1) / CATMULL_ROM_DIVISOR
+        let tangent3 = (y4 - y2) / CATMULL_ROM_DIVISOR
+        let tangent4 = (y5 - y3) / CATMULL_ROM_DIVISOR
+        let tangent5 = (y5 - y4) / CATMULL_ROM_DIVISOR
+        let control0 = (2 * (y0 + y1) + QUAD_TANGENT_WEIGHT * (tangent0 - tangent1)) / QUAD_DIVISOR
+        let control1 = (2 * (y1 + y2) + QUAD_TANGENT_WEIGHT * (tangent1 - tangent2)) / QUAD_DIVISOR
+        let control2 = (2 * (y2 + y3) + QUAD_TANGENT_WEIGHT * (tangent2 - tangent3)) / QUAD_DIVISOR
+        let control3 = (2 * (y3 + y4) + QUAD_TANGENT_WEIGHT * (tangent3 - tangent4)) / QUAD_DIVISOR
+        let control4 = (2 * (y4 + y5) + QUAD_TANGENT_WEIGHT * (tangent4 - tangent5)) / QUAD_DIVISOR
+        let dash = span / EQUALIZER_DASHES
+        size: w, h
+        group {
+            clip box { from: 0, 0; size: w, h; corner: EQUALIZER_CORNER }
+            box { from: 0, 0; size: w, h; corner: EQUALIZER_CORNER; color: well; opacity: EQUALIZER_PANEL_ALPHA }
+            group {
+                opacity: EQUALIZER_GUIDE_ALPHA
+                repeat i in 0..EQUALIZER_BANDS {
+                    repeat k in 0..EQUALIZER_DASHES {
+                        box { from: x0 + i * step - 0.5, h * EQUALIZER_TOP + k * dash; size: 1, dash * EQUALIZER_DASH; color: ink }
+                    }
+                }
+            }
+            line { from: 0, h * EQUALIZER_BOTTOM - span / 2; to: w, h * EQUALIZER_BOTTOM - span / 2; width: 1; color: ink; opacity: EQUALIZER_ZERO_ALPHA }
+            group {
+                mask: 0, h * EQUALIZER_TOP to 0, h
+                path {
+                    at: 0, 0
+                    color: green
+                    opacity: EQUALIZER_TIDE_ALPHA
+                    move 0, h
+                    line 0, y0
+                    line x0, y0
+                    repeat k in 0..EQUALIZER_SPANS { curve x0 + (k + 1) * step, pick(k, y1, y2, y3, y4, y5) via x0 + (k + 0.5) * step, pick(k, control0, control1, control2, control3, control4) }
+                    line w, y5
+                    line w, h
+                    close
+                }
+            }
+            path {
+                at: 0, 0
+                stroke: EQUALIZER_STROKE
+                color: green
+                move 0, y0
+                line x0, y0
+                repeat k in 0..EQUALIZER_SPANS { curve x0 + (k + 1) * step, pick(k, y1, y2, y3, y4, y5) via x0 + (k + 0.5) * step, pick(k, control0, control1, control2, control3, control4) }
+                line w, y5
+            }
+            Small("+12", x: EQUALIZER_SCALE_X, y: h * EQUALIZER_TOP, ay: ALPHA_MID)
+            Small("-12", x: EQUALIZER_SCALE_X, y: h * EQUALIZER_BOTTOM, ay: ALPHA_MID)
+        }
+        children
+    }
+
+    //  Handle of a band of the curve (same frame `w` × `h` as EqualizerCurve, rank `index`): hollow disc on
+    //  the curve at `level` (0..1, same spring as the curve), full and larger while dragged, with the bubble
+    //  of the gain `gain` above; frequency `label` below. Grabbed over the whole height of the band:
+    //  grab(index) then set(v 0..1) on press and at each movement.
+    component EqualizerHandle(label: text, level: number, gain: text, index: number, set: event, grab: event,
+                              w: number = PAGE_WIDTH, h: number = EQUALIZER_HEIGHT) {
+        prop levelSmooth = 0.5 ~settle
+        follow levelSmooth = clamp(level, 0, 1)
+        prop grip = 0 ~settle
+        follow grip = hit.pressed
+        let span = h * (EQUALIZER_BOTTOM - EQUALIZER_TOP)
+        let x = EQUALIZER_PAD_X + index * (w - 2 * EQUALIZER_PAD_X) / EQUALIZER_SPANS
+        let y = h * EQUALIZER_BOTTOM - levelSmooth * span
+        let handleRadius = mix(EQUALIZER_KNOB_RADIUS, EQUALIZER_KNOB_HELD_RADIUS, grip)
+        size: w, h
+        Small(label, x: x, y: h * EQUALIZER_LABEL_Y, ax: ALPHA_MID, ay: ALPHA_MID)
+        Press(hit.hover, hit.pressed, x, y) {
+            ellipse { at: x, y; radius: handleRadius; color: green }
+            ellipse { at: x, y; radius: max(handleRadius - EQUALIZER_KNOB_WIDTH, 0); color: well; opacity: 1 - grip }
+        }
+        group {
+            opacity: grip
+            box { from: x - EQUALIZER_TIP_WIDTH / 2, y - EQUALIZER_TIP_UP - EQUALIZER_TIP_HEIGHT / 2; size: EQUALIZER_TIP_WIDTH, EQUALIZER_TIP_HEIGHT; corner: EQUALIZER_TIP_HEIGHT / 2; color: ink }
+            Tag(gain, tone: background, x: x, y: y - EQUALIZER_TIP_UP, ax: ALPHA_MID, ay: ALPHA_MID)
+        }
+        zone box hit { from: x - EQUALIZER_HIT_WIDTH / 2, 0; size: EQUALIZER_HIT_WIDTH, h; cursor: ns_resize; label: "{label} Hz" }
+        on press hit { emit grab(index); emit set(clamp((h * EQUALIZER_BOTTOM - local.y) / span, 0, 1)) }
+        on drag hit { emit set(clamp((h * EQUALIZER_BOTTOM - local.y) / span, 0, 1)) }
+    }
+}

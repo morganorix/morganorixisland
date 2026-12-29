@@ -1,0 +1,40 @@
+part PageVpn {
+    // WireGuard VPN page: diagram of the routes and saved profiles.
+    page vpn "WireGuard VPN" {
+        let isSeen = open and view == vpn
+        column pg_vpn { at: PAGE_X, PAGE_Y
+            Page("WIREGUARD VPN", navigateBack) {
+                actions { Toggle(isVpnOn, flipVpn) }
+                //  VPN off: only the header and its switch remain.
+                column { show: isVpnOn; gap: GAP
+                    ScanSection("Profiles", vpnScan, isVpnScanning, "READING…", isEnabled: not isVpnScanning)
+                    //  No profile: the message (errors go through notifications).
+                    Hint("No profile yet") { show: vpns.total == 0 and not isVpnWaiting }
+                    //  Placed like the wifi cards (top[LINK_VPN], menu.plm); the one moving up passes above.
+                    Pile(PAGE_WIDTH, max(listHeight[LINK_VPN] - LINK_GAP, 0)) {
+                        show: vpns.total > 0 or isVpnWaiting
+                        WaitList(WAIT_TALL, WAIT_SLOTS, LINK_HEIGHT + LINK_TOOLS_HEIGHT, isVpnWaiting, isSeen, hasSwitch: true, shown: vpnWaitCount)
+                        for l in vpns { LinkCard(l, vpnAct, vpnForget, vpnBoot, vpnInfo, vpnInfo, top: top[LINK_VPN][l.index]) { z: l.isUp } }
+                    }
+                    //  Click: window to choose the .conf; drop: import (Controller/Vpn, `drop:vpn_drop`).
+                    group {
+                        size: PAGE_WIDTH, DROP_HEIGHT
+                        DropZone(Icons.cube, "Import a .conf profile", drag.over > 0.5, hot: vpn_drop.hover)
+                        zone box vpn_drop { from: 0, 0; size: PAGE_WIDTH, DROP_HEIGHT; corner: RADIUS_CARD; cursor: pointer; label: "Import a .conf profile" }
+                    }
+                    Section("Routing") {
+                        Legend(TUNNEL, "encrypted")
+                        Legend(WIRE, "direct")
+                    }
+                    RouteMap(net.ip, net.box, net.gateway, net.dns, "", max(listHeight[LINK_ROUTE] - ROUTE_GAP, 0),
+                             vpn.infoIdle, vpn.infoComputer, vpn.infoBox, vpn.infoNet, vpn.infoExit, vpn.rowInfo, isVpnRowOn) {
+                        Pile(PAGE_WIDTH, max(listHeight[LINK_ROUTE] - ROUTE_GAP, 0)) {
+                            WaitRoutes(isVpnWaiting, isSeen, rowSlots: WAIT_SLOTS, shown: vpnRoutesWaitCount)
+                            for l in routes { RouteRow(l, isSeen, routeEnter, routeLeave, top: top[LINK_ROUTE][l.index]) { z: l.isUp } }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

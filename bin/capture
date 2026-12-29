@@ -1,0 +1,567 @@
+#!/bin/sh
+# Screenshot and screen recording of the menu (src/Controller/Capture.luau). Only one capture waits (image or
+# video: the last one finished replaces the other), always under the same name in a folder of the menu (the
+# engine then reloads the preview in place, `?N`); "Save" stores it in ~/Pictures/Captures or
+# ~/Videos/Captures (or the chosen folder) under a dated name, closing the tile deletes it.
+# Folders are written "~/…" or absolute, both ways.
+# Usage: capture shot zone|window|full    → writes the capture, prints its path, then a line
+#                                           "width height" in pixels (left out if it cannot be read)
+#        capture record zone|window|full FPS SOUND MIC
+#                                         → records in the background (30 or 60 fps; SOUND, MIC: 0 or 1)
+#                                           exit 5: a recording already runs (started before a menu restart)
+#        capture stop                     → ends the recording; prints the video, its first frame (PNG) and its
+#                                           length in seconds, one line each; frame failed: empty line
+#                                           exit 6: the recorder does not stop (still recording)
+#        capture status                   → exit 0 if recording, else 1 (with what the recorder said)
+#        capture copy-file FILE           → a file already saved (image, or video as a link)
+#        capture copy                     → clipboard (image/png, or the video as a file)
+#        capture save [FOLDER]            → saves the capture, prints its destination
+#        capture save-edit [FOLDER]       → saves the edited video (bin/film), then deletes the capture; prints
+#                                           its destination; exit 1 without an edit, nothing touched
+#        capture copy-edit                → clipboard: the edited video as a file
+#        capture drop                     → deletes the capture
+#        capture size                     → "W H" (pixels) of the original, else of the capture
+#        capture draft OP…                → renders original + drawings into draft.png (crop and size ignored),
+#                                           prints its path
+#        capture edit OP…                 → renders from the original (drawings, then crop, then size) into
+#                                           capture.png, prints its path
+#        capture edit base:draft [crop:…] [size:…] → same result from draft.png, which already has the
+#                                           drawings (none allowed); without crop nor size, a plain copy
+#        capture qr X,Y,W,H               → first qr (or other symbol) read in the zone; exit 1 no qr,
+#                                           2 zone invalid or not fully inside the image
+#   OP (pixels of the original image): blur:X,Y,W,H  rect:X,Y,W,H,COLOR  arrow:X1,Y1,X2,Y2,COLOR
+#       COLOR may be followed by ",WIDTH" (thin|medium|thick; absent: medium), here and below
+#       line:COLOR:X,Y;X,Y;…  mark:COLOR:X,Y;…  text:X,Y,COLOR:TEXT  crop:X,Y,W,H  size:100|75|50|25
+#   COLOR: red|yellow|green|blue|white
+#        capture folder START TITLE       → folder picker (desktop portal), prints the chosen folder
+# Exit codes: 0 done, 1 failure, 2 invalid argument, 3 missing tool, 4 cancelled (Escape while choosing).
+set -u
+UMASK=$(umask)    # the user's one: mode of the saved file (the waiting capture stays private)
+TMPD="${XDG_RUNTIME_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}}/pleamar-menu/capture"
+SHOT="$TMPD/capture.png"
+PICTURES="$HOME/Pictures/Captures"
+# Videos on disk, not in XDG_RUNTIME_DIR (in RAM).
+VDIR="${XDG_CACHE_HOME:-$HOME/.cache}/pleamar-menu/capture"
+VIDEO="$VDIR/capture.mp4"
+POSTER="$VDIR/poster.png"
+CLIP="$VDIR/clip.mp4"           # the copied video: a link that outlives the closed tile
+EDIT="$VDIR/capture-edit.mp4"   # the edited video (bin/film)
+STRIP="$VDIR/strip.png"         # its strip of thumbnails (bin/film)
+NEXT="$VDIR/next.mp4"           # the running recording
+RECPID="$VDIR/rec.pid"
+RECERR="$VDIR/rec.err"
+VIDEOS="$HOME/Videos/Captures"
+REGION='%wx%h+%x+%y'            # slurp box in gpu-screen-recorder format (-region)
+CHECK_S=0.5                     # s: a refusal of the recorder (box, screen, sound) comes before
+STOP_TRIES=${CAPTURE_STOP_TRIES:-100}   # × 0.1 s: wait for the end of the file after SIGINT (lowered by tests)
+POSTER_W=320                    # width of the first frame (it goes into the engine atlas)
+ORIG="$TMPD/capture-orig.png"   # the capture before editing
+DRAFT="$TMPD/draft.png"         # the original and its drawings, for the editor
+RED='#E0645A'                   # red_* of src/View/Theme/Tokens.plm
+YELLOW='#FFD23F'
+GREEN='#A9C47F'                 # green_* of src/View/Theme/Tokens.plm
+BLUE='#3B9BFF'
+WHITE='#FFFFFF'
+STROKE_W=4                      # px: rectangle, arrow, freehand
+STROKE_W_THIN=2
+STROKE_W_THICK=7
+MARK_W=18                       # px: highlighter…
+MARK_W_THIN=10
+MARK_W_THICK=28
+MARK_ALPHA=66                   # …opacity 40 % (hexadecimal)
+HEAD_LENGTH=18                       # px: length of the arrow head…
+HEAD_HALF=10                    # …and half-width
+BLUR=0x8                        # gaussian blur (automatic radius, sigma 8)
+FONT="$(dirname "$0")/../assets/fonts/Lato/Lato-Bold.ttf"
+TEXT_PT=28                      # comment font size
+TEXT_PAD=12x8                   # margin of its bubble
+TEXT_ROUND=10                   # rounding of its bubble
+TEXT_PT_THIN=20                 # the same, small…
+TEXT_PAD_THIN=9x6
+TEXT_ROUND_THIN=7
+TEXT_PT_THICK=40                # …and large
+TEXT_PAD_THICK=17x11
+TEXT_ROUND_THICK=14
+BUBBLE='#1C1B16E6'              # dark background of the bubble
+
+need() {
+    for t in "$@"; do
+        command -v "$t" >/dev/null || { echo "capture : $t absent" >&2; exit 3; }
+    done
+}
+
+# "~/x" → "$HOME/x"; a folder that is not absolute is refused (exit 2).
+expand() {
+    case "$1" in
+        "~") d="$HOME" ;;
+        \~/*) d="$HOME/${1#\~/}" ;;
+        /*) d="$1" ;;
+        *) echo "capture : dossier non absolu : $1" >&2; exit 2 ;;
+    esac
+    case "$d" in *"
+"*) echo "capture : dossier invalide" >&2; exit 2 ;; esac
+    printf '%s\n' "$d"
+}
+
+# Folder chosen in the desktop portal window (bin/lib/portal-picker.py: exit codes there).
+folder() {
+    start=$(expand "$1") || exit 2
+    need python3
+    python3 "${0%/*}/lib/portal-picker.py" folder "$start" "$2"
+}
+
+# Mouse choice: prints the chosen box; Escape → exit 4; any other failure → slurp message, exit 1.
+pick() {
+    err="$TMPD/slurp.err"
+    slurp "$@" 2>"$err" && { rm -f "$err"; return 0; }
+    if grep -q 'selection cancelled' "$err"; then rm -f "$err"; exit 4; fi
+    cat "$err" >&2; rm -f "$err"; exit 1
+}
+
+waiting() { [ -f "$SHOT" ] || [ -f "$VIDEO" ] || { echo "capture : aucune capture en attente" >&2; exit 1; }; }
+
+# "X,Y WxH" boxes of the windows visible on the shown workspaces, for `slurp -r`.
+windows() {
+    ids=$(hyprctl -j monitors | jq -c '[.[].activeWorkspace.id]') || return 1
+    hyprctl -j clients | jq -r --argjson ids "$ids" '
+        .[] | select(.mapped and (.hidden | not) and (.workspace.id as $w | any($ids[]; . == $w)))
+        | "\(.at[0]),\(.at[1]) \(.size[0])x\(.size[1])"'
+}
+
+# Name of the screen under the pointer (boxes in logical pixels: size ÷ scale).
+monitor() {
+    pos=$(hyprctl -j cursorpos | jq -r '"\(.x) \(.y)"') || return 1
+    hyprctl -j monitors | jq -r --argjson x "${pos% *}" --argjson y "${pos#* }" '
+        [.[] | select($x >= .x and $x < .x + .width / .scale and $y >= .y and $y < .y + .height / .scale)]
+        | (.[0] // empty) | .name'
+}
+
+shot() {
+    case "$1" in zone|window|full) ;; *) echo "capture : zone, window ou full" >&2; exit 2 ;; esac
+    need grim
+    umask 077
+    mkdir -p "$TMPD" || exit 1
+    # written aside then renamed: a failure or Escape leaves the previous capture intact
+    next="$TMPD/next.png"
+    rm -f "$next"
+    case "$1" in
+        zone)
+            need slurp
+            g=$(pick) || exit $?
+            grim -g "$g" "$next" || { rm -f "$next"; exit 1; } ;;
+        window)
+            need slurp hyprctl jq
+            boxes=$(windows) || exit 1
+            [ -n "$boxes" ] || { echo "capture : aucune fenêtre" >&2; exit 1; }
+            g=$(printf '%s\n' "$boxes" | pick -r) || exit $?
+            grim -g "$g" "$next" || { rm -f "$next"; exit 1; } ;;
+        full)
+            need hyprctl jq
+            name=$(monitor) || exit 1
+            if [ -n "$name" ]; then grim -o "$name" "$next" || { rm -f "$next"; exit 1; }
+            else grim "$next" || { rm -f "$next"; exit 1; }; fi ;;
+    esac
+    [ -s "$next" ] || { echo "capture : image vide" >&2; rm -f "$next"; exit 1; }
+    mv -f "$next" "$SHOT" || exit 1
+    rm -f "$VIDEO" "$POSTER" "$EDIT" "$STRIP" "$ORIG" "$DRAFT"
+    echo "$SHOT"
+    # second line: "width height", for the tile (left out if it cannot be read)
+    command -v magick >/dev/null && magick identify -format '%w %h\n' "$SHOT" 2>/dev/null || :
+}
+
+# The running recording: its pid, if still our recorder (not reused by another process).
+recording() {
+    [ -f "$RECPID" ] || return 1
+    p=$(cat "$RECPID")
+    case "$p" in ''|*[!0-9]*) return 1 ;; esac
+    tr '\0' ' ' 2>/dev/null < "/proc/$p/cmdline" | grep -qF -- "-o $NEXT" || return 1
+    echo "$p"
+}
+
+# Last lines of what the recorder said (its refusal).
+said() { tail -n 3 "$RECERR" >&2 2>/dev/null; }
+
+record() {
+    case "$1" in zone|window|full) ;; *) echo "capture : zone, window ou full" >&2; exit 2 ;; esac
+    case "$2" in 30|60) ;; *) echo "capture : 30 ou 60 images/s" >&2; exit 2 ;; esac
+    case "$3$4" in 00) audio= ;; 10) audio=default_output ;; 01) audio=default_input ;; 11) audio="default_output|default_input" ;;
+        *) echo "capture : son et micro : 0 ou 1" >&2; exit 2 ;; esac
+    need gpu-screen-recorder ffmpeg ffprobe
+    umask 077
+    mkdir -p "$TMPD" "$VDIR" || exit 1
+    exec 9>"$VDIR/lock"
+    flock 9 || exit 1
+    recording >/dev/null && { echo "capture : un film est déjà en cours" >&2; exit 5; }
+    case "$1" in
+        zone)
+            need slurp
+            g=$(pick -f "$REGION") || exit $?
+            set -- "$@" -w region -region "$g" ;;
+        window)
+            need slurp hyprctl jq
+            boxes=$(windows) || exit 1
+            [ -n "$boxes" ] || { echo "capture : aucune fenêtre" >&2; exit 1; }
+            g=$(printf '%s\n' "$boxes" | pick -r -f "$REGION") || exit $?
+            set -- "$@" -w region -region "$g" ;;
+        full)
+            need hyprctl jq
+            name=$(monitor) || exit 1
+            set -- "$@" -w "${name:-screen}" ;;
+    esac
+    fps=$2
+    shift 4
+    set -- "$@" -f "$fps" -cursor yes
+    [ -z "$audio" ] || set -- "$@" -a "$audio"
+    rm -f "$NEXT" "$RECERR"
+    # detached (setsid): outlives this script; written down by the process itself, then replaced by the recorder
+    # (exec): the pid is its own. The lock (fd 9) is not passed on.
+    sh -c 'echo $$ > "$1"; shift; exec setsid gpu-screen-recorder "$@"' sh "$RECPID" "$@" -o "$NEXT" \
+        </dev/null >/dev/null 2>"$RECERR" 9>&- &
+    sleep "$CHECK_S"
+    recording >/dev/null && return 0
+    said
+    rm -f "$RECPID" "$NEXT"
+    exit 1
+}
+
+stop() {
+    umask 077
+    mkdir -p "$VDIR" || exit 1
+    exec 9>"$VDIR/lock"
+    flock 9 || exit 1
+    p=$(recording) || { said; rm -f "$RECPID"; echo "capture : aucun film en cours" >&2; exit 1; }
+    kill -INT "$p" 2>/dev/null
+    n=0
+    while recording >/dev/null; do
+        n=$((n + 1))
+        [ "$n" -le "$STOP_TRIES" ] || { echo "capture : l'enregistreur ne s'arrête pas" >&2; exit 6; }
+        sleep 0.1
+    done
+    rm -f "$RECPID"
+    [ -s "$NEXT" ] || { said; echo "capture : vidéo vide" >&2; rm -f "$NEXT"; exit 1; }
+    rm -f "$RECERR"
+    mv -f "$NEXT" "$VIDEO" || exit 1
+    rm -f "$SHOT" "$POSTER" "$EDIT" "$STRIP"
+    echo "$VIDEO"
+    # first frame: a failure leaves the video without it (empty line)
+    made "$POSTER" png -frames:v 1 -vf "scale=$POSTER_W:-2" -f image2
+    ffprobe -v error -show_entries format=duration -of csv=p=0 "$VIDEO" 2>/dev/null || echo 0
+}
+
+# clip_link FILE: a file:// link to FILE into the clipboard (a video).
+clip_link() {
+    printf 'file://%s\n' "$1" | sed 's/%/%25/g; s/ /%20/g' \
+        | wl-copy --type text/uri-list >/dev/null 2>&1 || exit 1
+}
+
+# clip_png FILE: the PNG image FILE into the clipboard.
+clip_png() {
+    wl-copy --type image/png < "$1" >/dev/null 2>&1 || exit 1
+}
+
+# made FILE EXT OPTIONS…: FILE made from the video by ffmpeg (output OPTIONS); prints its path,
+# or an empty line if it failed.
+made() {
+    out=$1 tmp="$VDIR/made.$2"
+    shift 2
+    # lowest priority, two threads: no load spike right after the recording
+    if nice -n 19 ffmpeg -v error -nostdin -y -threads 2 -i "$VIDEO" -an "$@" -threads 2 "$tmp" </dev/null >/dev/null 2>&1 && [ -s "$tmp" ] \
+            && mv -f "$tmp" "$out"; then
+        echo "$out"
+    else
+        rm -f "$tmp"; echo
+    fi
+}
+
+# Free dated destination in FOLDER: "capture-YYYYMMDD-HHMMSS.EXT", then "…-2.EXT"…
+free_name() {
+    base="capture-$(date +%Y%m%d-%H%M%S)"
+    dest="$1/$base.$2"
+    n=2
+    while [ -e "$dest" ]; do dest="$1/$base-$n.$2"; n=$((n + 1)); done
+    echo "$dest"
+}
+
+# store FILE EXT FOLDER: moves FILE into FOLDER under a dated name; destination in $dest (exits on failure).
+store() {
+    [ ! -e "$3" ] || [ -d "$3" ] || { echo "capture : pas un dossier : $3" >&2; exit 2; }
+    mkdir -p "$3" || exit 1
+    # mv -n: a file that appeared meanwhile under this name is not overwritten, take the next name.
+    while :; do
+        dest=$(free_name "$3" "$2")
+        mv -n "$1" "$dest" || exit 1
+        [ -e "$1" ] || break
+        [ -e "$dest" ] || { echo "capture : $dest non écrit" >&2; exit 1; }
+    done
+}
+
+# Gives the saved file $dest the mode of the user's umask.
+publish() { chmod "$(printf '%o' $((0666 & ~0$UMASK)))" "$dest" || exit 1; }
+
+# A link to the video FILE into the clipboard: pasted elsewhere, it stays after the tile is closed.
+copy_video() {
+    umask 077
+    ln -f "$1" "$CLIP" || exit 1
+    clip_link "$CLIP"
+}
+
+bad() { echo "capture : opération ou zone invalide : $1" >&2; exit 2; }
+
+# fields TEXT SEPARATOR N: the N fields into F1…; fails unless exactly N.
+fields() {
+    case "$1" in *"$2") return 1 ;; esac
+    set -f; IFS=$2; count=$3; set -- $1; unset IFS; set +f
+    [ $# = "$count" ] || return 1
+    F1=${1:-} F2=${2:-} F3=${3:-} F4=${4:-} F5=${5:-} F6=${6:-}
+}
+
+# Integers ≥ 0, no leading zero, 5 digits at most.
+ints() {
+    for v; do
+        case "$v" in ''|*[!0-9]*|0?*|??????*) return 1 ;; esac
+    done
+}
+
+# "X,Y,W,H" with non-zero width and height → F1…F4.
+box() { fields "$1" , 4 && ints "$F1" "$F2" "$F3" "$F4" && [ "$F3" -gt 0 ] && [ "$F4" -gt 0 ]; }
+
+colour() {
+    case "$1" in
+        red) C=$RED ;; yellow) C=$YELLOW ;; green) C=$GREEN ;; blue) C=$BLUE ;; white) C=$WHITE ;;
+        *) return 1 ;;
+    esac
+}
+
+# Width (absent: medium) → SW (stroke), MW (highlighter), PT, PAD, ROUND (comment).
+weight() {
+    case "$1" in
+        ''|medium) SW=$STROKE_W MW=$MARK_W PT=$TEXT_PT PAD=$TEXT_PAD ROUND=$TEXT_ROUND ;;
+        thin) SW=$STROKE_W_THIN MW=$MARK_W_THIN PT=$TEXT_PT_THIN PAD=$TEXT_PAD_THIN ROUND=$TEXT_ROUND_THIN ;;
+        thick) SW=$STROKE_W_THICK MW=$MARK_W_THICK PT=$TEXT_PT_THICK PAD=$TEXT_PAD_THICK ROUND=$TEXT_ROUND_THICK ;;
+        *) return 1 ;;
+    esac
+}
+
+# "COLOR" or "COLOR,WIDTH" → C and the sizes of weight.
+style() {
+    case "$1" in
+        *,) return 1 ;;
+        *,*) colour "${1%%,*}" && weight "${1#*,}" ;;
+        *) colour "$1" && weight "" ;;
+    esac
+}
+
+# "X,Y;X,Y;…" → PTS ("X,Y X,Y …"); a single point is doubled (still a round dot).
+points() {
+    case "$1" in ''|*';') return 1 ;; esac
+    PTS='' n_pts=0
+    set -f; IFS=';'
+    for pt in $1; do
+        fields "$pt" , 2 && ints "$F1" "$F2" || { unset IFS; set +f; return 1; }
+        PTS="$PTS $F1,$F2" n_pts=$((n_pts + 1))
+        IFS=';'; set -f
+    done
+    unset IFS; set +f
+    [ "$n_pts" -gt 1 ] || PTS="$PTS$PTS"
+}
+
+# Integer square root (Newton).
+isqrt() {
+    R=$1
+    [ "$R" -gt 0 ] || return 0
+    y=$(((R + 1) / 2))
+    while [ "$y" -lt "$R" ]; do R=$y; y=$(((R + $1 / R) / 2)); done
+}
+
+# Arrow X1 Y1 X2 Y2 → SHAFT (the stroke, stopped at the head base) and TIP (the triangle).
+arrow() {
+    dx=$(($3 - $1)) dy=$(($4 - $2))
+    isqrt $(((dx * dx + dy * dy) * 1000000))    # length × 1000
+    [ "$R" -gt 0 ] || return 1
+    bx=$(($3 - HEAD_LENGTH * dx * 1000 / R)) by=$(($4 - HEAD_LENGTH * dy * 1000 / R))
+    px=$((-HEAD_HALF * dy * 1000 / R)) py=$((HEAD_HALF * dx * 1000 / R))
+    TIP="$3,$4 $((bx + px)),$((by + py)) $((bx - px)),$((by - py))"
+    SHAFT=
+    [ "$R" -le $((HEAD_LENGTH * 1000)) ] || SHAFT="line $1,$2 $bx,$by"
+}
+
+# File of the starting image (the original if any); a waiting video cannot be edited.
+source_image() {
+    waiting
+    [ ! -f "$VIDEO" ] || { echo "capture : la capture en attente est une vidéo" >&2; exit 1; }
+    SRC=$SHOT
+    [ ! -f "$ORIG" ] || SRC=$ORIG
+}
+
+size() {
+    source_image
+    need magick
+    magick identify -format '%w %h\n' "$SRC" || exit 1
+}
+
+# render draft|edit OP…: every operation is checked before writing an image; a single `magick`.
+# magick arguments are appended after the operations, which are removed one by one (no eval).
+render() {
+    mode=$1
+    shift
+    source_image
+    need magick
+    umask 077
+    work=$(mktemp -d "$TMPD/op.XXXXXX") || exit 1
+    trap 'rm -rf "$work"' EXIT
+    crop='' pct='' from='' left=$# texts=0
+    while [ "$left" -gt 0 ]; do
+        op=$1 arg=${1#*:}
+        shift
+        left=$((left - 1))
+        case "$op" in
+            blur:*)
+                box "$arg" || bad "$op"
+                # only the cut-out is blurred and put back: much faster than `-region`
+                set -- "$@" "(" +clone -crop "${F3}x$F4+$F1+$F2" +repage -blur "$BLUR" ")" \
+                    -geometry "+$F1+$F2" -composite +geometry ;;
+            rect:*)
+                { fields "$arg" , 6 || fields "$arg" , 5; } && colour "$F5" && weight "$F6" && box "$F1,$F2,$F3,$F4" \
+                    || bad "$op"
+                set -- "$@" -fill none -stroke "$C" -strokewidth "$SW" \
+                    -draw "rectangle $F1,$F2 $((F1 + F3 - 1)),$((F2 + F4 - 1))" ;;
+            arrow:*)
+                { fields "$arg" , 6 || fields "$arg" , 5; } && colour "$F5" && weight "$F6" && ints "$F1" "$F2" "$F3" "$F4" \
+                    && arrow "$F1" "$F2" "$F3" "$F4" \
+                    || bad "$op"
+                [ -z "$SHAFT" ] || set -- "$@" -fill none -stroke "$C" -strokewidth "$SW" -draw "$SHAFT"
+                set -- "$@" -stroke none -fill "$C" -draw "polygon $TIP" ;;
+            line:*|mark:*)
+                style "${arg%%:*}" && [ "${arg#*:}" != "$arg" ] && points "${arg#*:}" || bad "$op"
+                width=$SW
+                case "$op" in mark:*) width=$MW C=$C$MARK_ALPHA ;; esac
+                set -- "$@" -fill none -stroke "$C" -strokewidth "$width" \
+                    -draw "stroke-linecap round stroke-linejoin round polyline$PTS" ;;
+            text:*)
+                text=${arg#*:}
+                [ "$text" != "$arg" ] && [ -n "$text" ] && { fields "${arg%%:*}" , 4 || fields "${arg%%:*}" , 3; } \
+                    && ints "$F1" "$F2" && colour "$F3" && weight "$F4" || bad "$op"
+                texts=$((texts + 1))
+                # read by `label:@file`: taken as is (neither `%`, `\n` nor `@` interpreted)
+                printf '%s' "$text" > "$work/$texts.txt" || exit 1
+                set -- "$@" "(" -background none -stroke none -fill "$C" -font "$FONT" -pointsize "$PT" \
+                    "label:@$work/$texts.txt" -bordercolor none -border "$PAD" \
+                    "(" +clone -alpha transparent -fill "$BUBBLE" \
+                    -draw "roundrectangle 0,0 %[fx:w-1],%[fx:h-1] $ROUND,$ROUND" ")" \
+                    +swap -composite ")" -geometry "+$F1+$F2" -composite +geometry ;;
+            crop:*)
+                box "$arg" || bad "$op"
+                crop="$F1 $F2 $F3 $F4" ;;
+            base:draft)
+                [ "$mode" = edit ] || bad "$op"
+                from=$DRAFT ;;
+            size:*)
+                case "$arg" in 100|75|50|25) pct=$arg ;; *) bad "$op" ;; esac ;;
+            *) bad "$op" ;;
+        esac
+    done
+    if [ -n "$from" ]; then
+        [ $# = 0 ] || bad "base:draft avec un dessin"
+        [ -f "$from" ] || { echo "capture : brouillon absent" >&2; exit 1; }
+        SRC=$from
+    fi
+    out=$DRAFT
+    if [ "$mode" = edit ]; then
+        out=$SHOT
+        if [ -n "$crop" ]; then
+            # outside the image, magick would return one pixel with a mere warning
+            dim=$(magick identify -format '%w %h' "$SRC") || exit 1
+            read -r x y w h <<EOF
+$crop
+EOF
+            [ "$x" -lt "${dim% *}" ] && [ "$y" -lt "${dim#* }" ] || bad "crop hors de l'image"
+            set -- "$@" -crop "${w}x$h+$x+$y" +repage
+        fi
+        [ -z "$pct" ] || set -- "$@" -resize "$pct%"
+    fi
+    if [ ! -f "$ORIG" ]; then
+        cp "$SHOT" "$work/orig.png" && mv -f "$work/orig.png" "$ORIG" || exit 1
+    fi
+    # draft (and what comes from it): fastest compression
+    [ $# = 0 ] || { [ "$mode" != draft ] && [ -z "$from" ]; } || set -- "$@" -define png:compression-level=1
+    # written aside then renamed, like `shot`
+    base=${from:-$ORIG}
+    if [ $# = 0 ]; then cp "$base" "$work/out.png" || exit 1
+    else magick "$base" "$@" "png:$work/out.png" || exit 1; fi
+    mv -f "$work/out.png" "$out" || exit 1
+    echo "$out"
+}
+
+qr() {
+    box "$1" || bad "$1"
+    need magick zbarimg
+    source_image
+    dim=$(magick identify -format '%w %h' "$SRC") || exit 1
+    [ $((F1 + F3)) -le "${dim% *}" ] && [ $((F2 + F4)) -le "${dim#* }" ] || bad "$1 (hors de l'image)"
+    umask 077
+    work=$(mktemp -d "$TMPD/op.XXXXXX") || exit 1
+    trap 'rm -rf "$work"' EXIT
+    magick "$SRC" -crop "${F3}x$F4+$F1+$F2" +repage "png:$work/qr.png" || exit 1
+    # --oneshot: the first qr only, whole even over several lines (`--raw` alone separates qr codes by
+    # lines, the end of the first would be unknown). zbarimg exit 4: no qr.
+    found=$(zbarimg -q --raw --oneshot "$work/qr.png")
+    [ -n "$found" ] || exit 1
+    printf '%s\n' "$found"
+}
+
+case "${1:-}" in draft|edit) ;; *) [ $# -le 5 ] || { echo "capture : trop d'arguments" >&2; exit 2; } ;; esac
+case "${1:-}" in
+    shot) [ $# = 2 ] || exit 2; shot "$2" ;;
+    record) [ $# = 5 ] || exit 2; record "$2" "$3" "$4" "$5" ;;
+    stop) [ $# = 1 ] || exit 2; stop ;;
+    status) [ $# = 1 ] || exit 2; recording >/dev/null || { said; exit 1; } ;;
+    copy-file)          # a file already saved: the video as a link to itself
+        [ $# = 2 ] || exit 2
+        [ -f "$2" ] || { echo "capture : fichier introuvable : $2" >&2; exit 1; }
+        need wl-copy
+        case $2 in
+            *.mp4) clip_link "$2" ;;
+            *) clip_png "$2" ;;
+        esac ;;
+    copy)
+        [ $# = 1 ] || exit 2
+        waiting; need wl-copy
+        if [ -f "$VIDEO" ]; then
+            copy_video "$VIDEO"
+        else
+            clip_png "$SHOT"
+        fi ;;
+    save)
+        [ $# -le 2 ] || exit 2
+        waiting
+        if [ -f "$VIDEO" ]; then src=$VIDEO dir=$VIDEOS ext=mp4; else src=$SHOT dir=$PICTURES ext=png; fi
+        [ $# = 1 ] || dir=$(expand "$2") || exit 2
+        store "$src" "$ext" "$dir"
+        rm -f "$POSTER" "$EDIT" "$STRIP"
+        publish
+        echo "$dest" ;;
+    save-edit)
+        [ $# -le 2 ] || exit 2
+        [ -f "$EDIT" ] || { echo "capture : aucun montage" >&2; exit 1; }
+        dir=$VIDEOS
+        [ $# = 1 ] || dir=$(expand "$2") || exit 2
+        store "$EDIT" mp4 "$dir"
+        rm -f "$VIDEO" "$POSTER" "$STRIP"
+        publish
+        echo "$dest" ;;
+    copy-edit)
+        [ $# = 1 ] || exit 2
+        [ -f "$EDIT" ] || { echo "capture : aucun montage" >&2; exit 1; }
+        need wl-copy
+        copy_video "$EDIT" ;;
+    drop)
+        [ $# = 1 ] || exit 2
+        rm -f "$SHOT" "$VIDEO" "$POSTER" "$EDIT" "$STRIP" "$VDIR/edit.src.mp4" "$ORIG" "$DRAFT" || exit 1 ;;
+    size) [ $# = 1 ] || exit 2; size ;;
+    draft|edit) render "$@" ;;
+    qr) [ $# = 2 ] || exit 2; qr "$2" ;;
+    folder)
+        [ $# = 3 ] || exit 2
+        folder "$2" "$3" ;;
+    *) echo "capture : shot, record, stop, status, copy, copy-file, save, save-edit, copy-edit, drop, size, draft, edit, qr ou folder" >&2; exit 2 ;;
+esac

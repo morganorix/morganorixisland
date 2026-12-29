@@ -1,0 +1,111 @@
+#!/bin/sh
+# Power: battery reading, power mode, charge limit (src/Controller/Battery.luau).
+# Usage: power info | watch | mode eco|balanced|perf | limit off|60|70|80|90
+# Writes go through `sudo -n tee` on fixed paths and values: nothing from the caller
+# enters a path. Each setting the hardware lacks is ignored.
+# Exit codes: 2 usage, 3 no hardware, 4 write refused.
+# POWER_SYS / POWER_PROC: roots of /sys and /proc (tests); POWER_SYS set = write without sudo.
+set -u
+SYS="${POWER_SYS:-/sys}"
+PROC="${POWER_PROC:-/proc}"
+PSU="$SYS/class/power_supply"
+CPU="$SYS/devices/system/cpu"
+PSTATE="$CPU/intel_pstate"
+PROFILE="$SYS/firmware/acpi/platform_profile"
+if [ -n "${POWER_SYS:-}" ]; then SUDO=""; else SUDO="sudo -n"; fi
+failed=""
+
+DIE_PREFIX="power : "
+. "${0%/*}/lib/common.sh"
+
+# First power_supply item of the given type (Battery, Mains).
+find_type() {
+    for d in "$PSU"/*; do
+        [ "$(r "$d/type")" = "$1" ] && { echo "$d"; return 0; }
+    done
+    return 1
+}
+
+# w VALUE FILE: writes if the file exists; a refusal is noted (exit 4 at the end).
+w() {
+    [ -e "$2" ] || return 0
+    printf '%s\n' "$1" | $SUDO tee "$2" >/dev/null 2>&1 || failed="$failed ${2#"$SYS"/}"
+}
+
+# Firmware profile, only if it is among the offered choices.
+w_profile() {
+    [ -e "$PROFILE" ] || return 0
+    case " $(r "${PROFILE}_choices") " in *" $1 "*) w "$1" "$PROFILE" ;; esac
+}
+
+cmd_info() {
+    bat=$(find_type Battery) || bat=""
+    ac=$(find_type Mains) && echo "ac=$(r "$ac/online")"
+    if [ -n "$bat" ]; then
+        echo "status=$(r "$bat/status")"
+        for k in capacity charge_now charge_full charge_full_design current_now voltage_now \
+                 power_now energy_now energy_full energy_full_design; do
+            [ -r "$bat/$k" ] && echo "$k=$(r "$bat/$k")"
+        done
+    fi
+    [ -r "$PROC/uptime" ] && echo "uptime=$(cut -d' ' -f1 "$PROC/uptime")"
+    [ -r "$PROFILE" ] && echo "profile=$(r "$PROFILE")"
+    # No battery: the mode, mains and uptime above are still written, then exit 3.
+    [ -n "$bat" ] || die 3 "aucune batterie"
+    [ -r "$bat/charge_types" ] && echo "limit_type=$(sed -n 's/.*\[\([A-Za-z]*\)\].*/\1/p' "$bat/charge_types")"
+    [ -r "$bat/charge_control_end_threshold" ] && echo "limit_end=$(r "$bat/charge_control_end_threshold")"
+    return 0
+}
+
+cmd_mode() {
+    case "$1" in
+        eco)      turbo=1; percent=70;  prof=quiet;       gov=powersave;   epp=power ;;
+        balanced) turbo=0; percent=100; prof=balanced;    gov=powersave;   epp=balance_performance ;;
+        perf)     turbo=0; percent=100; prof=performance; gov=performance; epp="" ;;
+        *) die 2 "mode inconnu : $1" ;;
+    esac
+    w "$turbo" "$PSTATE/no_turbo"
+    w "$percent" "$PSTATE/max_perf_pct"
+    w_profile "$prof"
+    for p in "$CPU"/cpufreq/policy*; do
+        [ -d "$p" ] || continue
+        w "$gov" "$p/scaling_governor"          # before the EPP: in "performance" the EPP is forced
+        [ -n "$epp" ] && w "$epp" "$p/energy_performance_preference"
+        # Performance = CPU flat out: floor at the ceiling; else floor at the minimum
+        if [ "$1" = perf ]; then floor=$(r "$p/cpuinfo_max_freq"); else floor=$(r "$p/cpuinfo_min_freq"); fi
+        [ -n "$floor" ] && w "$floor" "$p/scaling_min_freq"
+    done
+}
+
+cmd_limit() {
+    bat=$(find_type Battery) || die 3 "aucune batterie"
+    [ -e "$bat/charge_control_end_threshold" ] || die 3 "limite de charge non prise en charge"
+    case "$1" in
+        # no charge_types (thresholds only): end at 100; with it, leave it (Dell firmware would go back to Custom)
+        off) if [ -e "$bat/charge_types" ]; then w Standard "$bat/charge_types"; else w 100 "$bat/charge_control_end_threshold"; fi ;;
+        60|70|80|90)
+            # start ≤ end − 5 at each step (firmware constraint): start to lowest, end, then start
+            w 50 "$bat/charge_control_start_threshold"
+            w "$1" "$bat/charge_control_end_threshold"
+            w $(( $1 - 5 )) "$bat/charge_control_start_threshold"
+            w Custom "$bat/charge_types" ;;
+        *) die 2 "limite inconnue : $1" ;;
+    esac
+}
+
+case "${1:-}" in
+    info) cmd_info ;;
+    watch)
+        command -v udevadm >/dev/null || die 3 "udevadm absent"
+        # one line per power event (mains plugged, level, state)
+        udevadm monitor --udev --subsystem-match=power_supply | grep --line-buffered '^UDEV' ;;
+    mode|limit)
+        [ $# -eq 2 ] || die 2 "usage : $1 <valeur>"
+        DIR="${XDG_STATE_HOME:-$HOME/.local/state}/pleamar-menu"
+        mkdir -p "$DIR" || exit 1
+        exec 9>"$DIR/power.lock"
+        flock 9 || exit 1
+        "cmd_$1" "$2"
+        [ -z "$failed" ] || die 4 "écriture refusée :$failed" ;;
+    *) die 2 "info | watch | mode eco|balanced|perf | limit off|60|70|80|90" ;;
+esac

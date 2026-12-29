@@ -1,0 +1,34 @@
+// Specific to search: a result row, built like Row (Rows.plm).
+
+import "../Theme/Tokens.plm"
+import "../Theme/Icons.plm"
+import "../Theme/Type.plm"
+import "../Theme/Motion.plm"
+import "../Component/Surfaces.plm"
+import "../Component/Rows.plm"
+
+library SearchUi {
+    let HIT_TAIL = TEXT_X           // room of the chevron, on the right: the text stops before it
+
+    //  `h.icon`: rank in the list below (bell, cog, then SettingsTree.ICONS in its order:
+    //  src/Controller/Search.luau, checked by the lint); an application
+    //  (`h.hasImage`) shows its image icon `h.img` instead.
+    //  `isSelected`: the row that Enter opens, the only one lit (keyboard and mouse: hover picks it,
+    //  `point(h.index)`, and `point(-1 - h.index)` when leaving it). Emits on_open(index).
+    component HitRow(h: record, on_open: event, point: event, isSelected: bool = false) {
+        let centerY = ROW2_HEIGHT / 2
+        size: PAGE_WIDTH, ROW2_HEIGHT
+        RowGlow(isSelected, PAGE_WIDTH, ROW2_HEIGHT)
+        Glyph(pick(h.icon, Icons.bell, Icons.cog,
+                   Icons.network, Icons.monitor, Icons.bolt, Icons.brush, Icons.record, Icons.wifi, Icons.shield, Icons.bluetooth, Icons.volume,
+                   Icons.battery, Icons.night, Icons.monitorOff, Icons.translate, Icons.font, Icons.keyboard, Icons.bell, Icons.palette, Icons.check),
+              sz: ICON_LARGE, tone: green, x: ICON_X, y: centerY, ax: ALPHA_MID, ay: ALPHA_MID) { show: not h.hasImage }
+        image h.img { at: ICON_X - APP_IMAGE / 2, centerY - APP_IMAGE / 2; size: APP_IMAGE, APP_IMAGE; show: h.hasImage }
+        TwoLines(h.title, h.sub, w: PAGE_WIDTH - TEXT_X - HIT_TAIL)
+        Glyph(if(isSelected, Icons.enter, Icons.chevron), sz: ICON_SMALL, x: PAGE_WIDTH - ICON_X, y: centerY, ax: ALPHA_MID, ay: ALPHA_MID)
+        zone box hit { from: 0, 0; size: PAGE_WIDTH, ROW2_HEIGHT; corner: RADIUS_CARD; cursor: pointer; label: "{h.title}" }
+        on enter hit { emit point(h.index) }
+        on leave hit { emit point(-1 - h.index) }
+        on press hit { emit on_open(h.index) }
+    }
+}

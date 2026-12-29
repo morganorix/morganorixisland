@@ -1,0 +1,88 @@
+// Generic rows of a page: menu row, boolean setting, setting with a control.
+
+import "../Theme/Tokens.plm"
+import "../Theme/Icons.plm"
+import "../Theme/Type.plm"
+import "../Theme/Motion.plm"
+import "Surfaces.plm"
+import "Controls.plm"
+
+library Rows {
+    let BAD_SEEN = 0.01         // FieldRow: red above this threshold = frame to draw
+    let FIELD_ROW_PAD = SPACE_SMALL    // hovered FieldRow: margin of the highlight above and below
+
+    //  Highlight under a row (`w` × `h`): it lights up while `isOn`, with one bubble when it does.
+    component RowGlow(isOn: bool, w: number, h: number) {
+        prop pop = 0 ~gum
+        prop lit = 0 ~settle
+        follow lit = if(isOn, 1, 0)
+        Pop(pop, w / 2, h / 2) {
+            box { from: 0, 0; size: w, h; corner: RADIUS_CARD; color: hover; opacity: lit * ALPHA_FULL }
+        }
+        on change isOn while isOn { impulse pop POP_ROW_KICK }
+    }
+
+    //  Menu row: icon, title, value on the right, ›.
+    //  `glyph` is set as raw text: it can come from a pick(…) on a model field (Page/Settings.plm).
+    //  `isSelected`: the picked row (↵ instead of ›); `confirm` (Enter) then acts like a click.
+    //  Numbered row (`rank` ≥ 0): a single highlight, keyboard and mouse; hover picks it
+    //  (`point(rank)`, and `point(-1 - rank)` when leaving it), only `isSelected` lights it. Without a number: hover.
+    component Row(glyph: text, title: text, value: text, press: event, confirm: event, point: event, w: number = PAGE_WIDTH, isEnabled: bool = true, arg: number = 0, isSelected: bool = false, rank: number = -1) {
+        let centerY = ROW_HEIGHT / 2
+        let on = if(rank >= 0, isSelected, hit.hover)
+        size: w, ROW_HEIGHT
+        RowGlow(on, w, ROW_HEIGHT)
+        text glyph { at: ICON_X, centerY; anchor: center; size: ICON_LARGE; color: if(isEnabled, ink, dim); family: Theme.iconFont; opacity: if(isEnabled, ALPHA_REST, ALPHA_OFF) }   // pleamar-lint: allow text-roles -- text outside the roles
+        // pleamar-lint: allow repeated-sequence -- value at the end of a row here, body under a title in the notifications: other places, widths and weights
+        Title(title, x: TEXT_X, y: centerY, ay: ALPHA_MID, fade: if(isEnabled, ALPHA_FULL, ALPHA_OFF))
+        Body(value, x: w - VALUE_X, y: centerY, ax: ALPHA_END, ay: ALPHA_MID, fade: if(isEnabled, ALPHA_FULL, ALPHA_OFF))
+        Glyph(if(isSelected, Icons.enter, Icons.chevron), x: w - ICON_X, y: centerY, ax: ALPHA_MID, ay: ALPHA_MID, fade: if(isEnabled, ALPHA_FULL, ALPHA_OFF))
+        zone box hit { from: 0, 0; size: w, ROW_HEIGHT; corner: RADIUS_CARD; cursor: if(isEnabled, pointer, default); active: isEnabled }
+        on enter hit while rank >= 0 { emit point(rank) }
+        on leave hit while rank >= 0 { emit point(-1 - rank) }
+        on press hit { emit press(arg) }
+        on confirm while isSelected and isEnabled { emit press(arg) }
+    }
+
+    //  Row of a Settings menu (src/Model/SettingsTree.luau): a numbered Row (`arg` = its index) whose
+    //  icon is chosen by `icon`, the index of the icon in the list below. This list is the only one of
+    //  Settings: same order as SettingsTree.ICONS (checked by the lint, rule settings-tree).
+    component SettingsRow(r: record, isSelected: bool, press: event, confirm: event, point: event) {
+        Row(pick(r.icon, Icons.network, Icons.monitor, Icons.bolt, Icons.brush, Icons.record, Icons.wifi, Icons.shield, Icons.bluetooth, Icons.volume,
+                 Icons.battery, Icons.night, Icons.monitorOff, Icons.translate, Icons.font, Icons.keyboard, Icons.bell, Icons.palette, Icons.check),
+            r.title, r.note, press, confirm, point, isEnabled: r.on, arg: r.index, isSelected: isSelected, rank: r.index)
+    }
+
+    //  Boolean setting: icon, title and subtitle on the left, switch on the right.
+    //  `isPlain`: no subtitle, the title is centered vertically. The switch turns grey only with `isWaiting` and
+    //  `waitCount: 1`; `isEnabled` false: the switch is greyed and cannot be pressed.
+    component SwitchRow(icon: text, title: text, sub: text, isOn: bool, press: event, w: number = PAGE_WIDTH, isPlain: bool = false,
+                        isWaiting: bool = false, isSeen: bool = true, waitCount: number = 0, isEnabled: bool = true) {
+        let centerY = ROW2_HEIGHT / 2
+        size: w, ROW2_HEIGHT
+        RowIcon(icon, centerY)
+        TwoLines(title, sub, titleY: if(isPlain, centerY, HEAD_TITLE_Y), hasSub: not isPlain)
+        row { at: w - CARD_EDGE, centerY; anchor: right middle; Toggle(isOn, press, isEnabled: isEnabled, isWaiting: isWaiting, isSeen: isSeen, waitCount: waitCount) }
+    }
+
+    //  Setting with a control: icon and title on the left, the control (slot: a Select…) on the right,
+    //  centered on the closed row; if it grows (unfolded Select), the row grows below.
+    //  `isGlowing`: hovered, the row lights up and gets an amber border, like a state card (Entry), with
+    //  FIELD_ROW_PAD of margin above and below (less than GAP: it does not touch its neighbors).
+    //  `isBad`: the frame goes from amber to red (settle spring) and stays visible without hover (even with `isGlowing`
+    //  false, it lights up); the lightened background stays for hover only.
+    component FieldRow(icon: text, title: text, w: number = PAGE_WIDTH, isGlowing: bool = false, isBad: bool = false) {
+        let centerY = ROW_HEIGHT / 2
+        let top = (ROW_HEIGHT - CTL_HEIGHT) / 2
+        let rowHeight = max(ctl.height, CTL_HEIGHT) + 2 * top
+        prop badBack = 0 ~settle                     // badly filled row: the frame turns red, without bounce
+        follow badBack = if(isBad, 1, 0)
+        size: w, rowHeight                                   // without a control (title only): the height of a row
+        box { from: 0, -FIELD_ROW_PAD; size: w, rowHeight + 2 * FIELD_ROW_PAD; corner: RADIUS_CARD; color: hover; opacity: hit.hover * ALPHA_FULL; show: isGlowing }
+        box { from: 0, -FIELD_ROW_PAD; size: w, rowHeight + 2 * FIELD_ROW_PAD; corner: RADIUS_CARD; stroke: EDGE_WIDTH; color: mix(amber, red, badBack); opacity: max(hit.hover, badBack) * ALPHA_SOFT; show: isGlowing or badBack > BAD_SEEN }
+        zone box hit { from: 0, 0; size: w, rowHeight; corner: RADIUS_CARD; active: isGlowing }   // hover only, under the control that keeps the press
+        RowIcon(icon, centerY)
+        Title(title, x: TEXT_X, y: centerY, ay: ALPHA_MID)
+        column ctl { at: w - CARD_EDGE, top; anchor: right top; children }
+    }
+}

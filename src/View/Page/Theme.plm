@@ -1,0 +1,25 @@
+part PageTheme {
+    // Theme page: wide page; its content (ThemeBody) is made while the menu is open, drawn only when on screen.
+    page theme "Theme" {
+        let THEME_X = (PANEL_WIDTH - THEME_WIDTH) / 2   // the wide page overflows the narrow panel, centered
+        let CELL_WIDTH  = (GRID_WIDTH - (THEME_COLUMNS - 1) * CELL_GAP) / THEME_COLUMNS
+        let CELL_HEIGHT  = CELL_WIDTH * 0.6
+        let GRID_HEIGHT  = THEME_ROWS * CELL_HEIGHT + (THEME_ROWS - 1) * CELL_GAP   // height kept during loading
+        let GRID_X  = (THEME_INNER_WIDTH - GRID_WIDTH) / 2         // centered grid and toolbar
+        let SWATCH_X    = (THEME_INNER_WIDTH - SWATCH_COUNT * SWATCH_STEP) / 2  // centered swatches
+        let PREVIEW_TOP_Y = PAGE_Y + PAGE_HEAD_HEIGHT + GAP             // top of the content of Page, from the top of the panel
+        let SEG_X   = (THEME_INNER_WIDTH - 2 * SEG_WIDTH) / 2                    // centered Dark/Light toggle
+        let SEG_Y_PANEL = PREVIEW_HEIGHT - PREVIEW_SEGMENT_BOTTOM - CTL_HEIGHT        // from the top of the panel: its bottom at PREVIEW_SEGMENT_BOTTOM from the bottom of the preview
+        let SEG_Y   = SEG_Y_PANEL - (PREVIEW_HEIGHT - PREVIEW_REST - GAP)             // the same place, from the group of ThemeBody
+
+        let isThemeKept = open and (view == theme or view.theme.shown > ALPHA_EPS)   // on screen, sliding out included
+        include "ThemeBody.plm" while pageLive   // made as soon as the menu opens, freed once it is closed
+        // Frame of the page, only if the content is not made yet at the click: drawn over it, then fades out.
+        group { move: PAGE_X + THEME_X, PAGE_Y
+            let toolbarY = pageThemeHeight - GRID_HEIGHT - GAP - CTL_HEIGHT   // the grid is the last element of the page
+            let tabsY = toolbarY - GAP - TAB_HEIGHT
+            let deckY = tabsY - 2 * GAP - 1 - CTL_HEIGHT   // the rule between them is 1 thick
+            PageFrame(isThemeBuilt, open and view == theme, (THEME_WIDTH - pillWidth) / 2 - PAD, pillWidth, SEG_Y_PANEL - PAGE_Y, deckY, tabsY, toolbarY, CELL_WIDTH, CELL_HEIGHT)
+        }
+    }
+}

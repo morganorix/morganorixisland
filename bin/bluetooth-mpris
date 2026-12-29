@@ -1,0 +1,277 @@
+#!/usr/bin/env python3
+# Relays Bluetooth players (phone: org.bluez.MediaPlayer1, system bus) as MPRIS players on the session
+# bus, the only one the engine `media` service reads ("Now playing" card). Replaces BlueZ `mpris-proxy`,
+# which crashes as soon as an OBEX session changes (find_player_by_obex, bluez 5.88).
+# One bus name per player (one connection each: the MPRIS object has a fixed path), held only while the
+# player is active (playing, paused or with a title); signals only, no polling. BlueZ cannot seek: CanSeek false.
+# Run by src/Controller/Player.luau (restarted if code ≠ 0). Exit codes: 0 = python-gobject missing (nothing
+# to relay), 1 = session bus lost or unexpected error.
+# BLUEZ_BUS=session: look for BlueZ on the session bus.
+import os, re, sys
+
+try:
+    from gi.repository import Gio, GLib
+except ImportError:
+    print("bluetooth-mpris : python-gobject absent, rien à relayer", file=sys.stderr)
+    raise SystemExit(0)
+
+BLUEZ = "org.bluez"
+PLAYER_IFACE = "org.bluez.MediaPlayer1"
+MPRIS_PATH = "/org/mpris/MediaPlayer2"
+MPRIS_PREFIX = "org.mpris.MediaPlayer2.bluetooth_"
+IDENTITY = "BT {name}"                 # name shown on the chip (user's choice)
+TRACK_PATH = "/org/pleamar/bluetooth_mpris/track/{n}"
+NOT_SUPPORTED = "org.mpris.MediaPlayer2.Error.NotSupported"
+STATUS = {"playing": "Playing", "paused": "Paused"}   # otherwise (stopped, forward-seek, error…): Stopped
+US_PER_MS = 1000
+
+MPRIS_XML = """
+<node>
+  <interface name="org.mpris.MediaPlayer2">
+    <method name="Raise"/><method name="Quit"/>
+    <property name="CanQuit" type="b" access="read"/>
+    <property name="CanRaise" type="b" access="read"/>
+    <property name="HasTrackList" type="b" access="read"/>
+    <property name="Identity" type="s" access="read"/>
+    <property name="SupportedUriSchemes" type="as" access="read"/>
+    <property name="SupportedMimeTypes" type="as" access="read"/>
+  </interface>
+  <interface name="org.mpris.MediaPlayer2.Player">
+    <method name="Next"/><method name="Previous"/><method name="Pause"/><method name="PlayPause"/>
+    <method name="Stop"/><method name="Play"/>
+    <method name="Seek"><arg direction="in" name="Offset" type="x"/></method>
+    <method name="SetPosition"><arg direction="in" name="TrackId" type="o"/><arg direction="in" name="Position" type="x"/></method>
+    <method name="OpenUri"><arg direction="in" name="Uri" type="s"/></method>
+    <signal name="Seeked"><arg name="Position" type="x"/></signal>
+    <property name="PlaybackStatus" type="s" access="read"/>
+    <property name="Rate" type="d" access="read"/>
+    <property name="MinimumRate" type="d" access="read"/>
+    <property name="MaximumRate" type="d" access="read"/>
+    <property name="Metadata" type="a{sv}" access="read"/>
+    <property name="Volume" type="d" access="read"/>
+    <property name="Position" type="x" access="read"/>
+    <property name="CanGoNext" type="b" access="read"/>
+    <property name="CanGoPrevious" type="b" access="read"/>
+    <property name="CanPlay" type="b" access="read"/>
+    <property name="CanPause" type="b" access="read"/>
+    <property name="CanSeek" type="b" access="read"/>
+    <property name="CanControl" type="b" access="read"/>
+  </interface>
+</node>"""
+ROOT_IFACE, PLAYER_MPRIS_IFACE = Gio.DBusNodeInfo.new_for_xml(MPRIS_XML).interfaces
+FIXED = {
+    "CanQuit": GLib.Variant("b", False), "CanRaise": GLib.Variant("b", False),
+    "HasTrackList": GLib.Variant("b", False),
+    "SupportedUriSchemes": GLib.Variant("as", []), "SupportedMimeTypes": GLib.Variant("as", []),
+    "Rate": GLib.Variant("d", 1.0), "MinimumRate": GLib.Variant("d", 1.0), "MaximumRate": GLib.Variant("d", 1.0),
+    "Volume": GLib.Variant("d", 1.0),
+    "CanGoNext": GLib.Variant("b", True), "CanGoPrevious": GLib.Variant("b", True),
+    "CanPlay": GLib.Variant("b", True), "CanPause": GLib.Variant("b", True),
+    "CanSeek": GLib.Variant("b", False), "CanControl": GLib.Variant("b", True),
+}
+# MPRIS → BlueZ; PlayPause picks from the state
+COMMANDS = {"Next": "Next", "Previous": "Previous", "Pause": "Pause", "Play": "Play", "Stop": "Stop"}
+
+loop = GLib.MainLoop()
+session_address = Gio.dbus_address_get_for_bus_sync(Gio.BusType.SESSION, None)
+bluez_bus = Gio.bus_get_sync(Gio.BusType.SESSION if os.environ.get("BLUEZ_BUS") == "session" else Gio.BusType.SYSTEM, None)
+relays = {}
+track_serial = 0
+
+
+def log(message):
+    print("bluetooth-mpris : " + message, file=sys.stderr, flush=True)
+
+
+def bus_name(path):
+    # /org/bluez/hci0/dev_00_11_22_33_44_55/avrcp/player2 → …bluetooth_hci0_dev_00_11_22_33_44_55_player2
+    parts = [p for p in path.split("/")[3:] if p != "avrcp"]
+    return MPRIS_PREFIX + re.sub(r"[^A-Za-z0-9_]", "_", "_".join(parts))
+
+
+NAME_OWNED = (1, 4)   # RequestName: owner, or already owner
+
+
+class Relay:
+    def __init__(self, path, props):
+        self.path, self.props = path, dict(props)
+        self.track_id = self.next_track()
+        self.conn = Gio.DBusConnection.new_for_address_sync(
+            session_address,
+            Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT | Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION, None, None)
+        self.closed_id = self.conn.connect("closed", lambda *_: (log("bus de session perdu"), loop.quit()))
+        for iface in (ROOT_IFACE, PLAYER_MPRIS_IFACE):
+            self.conn.register_object(MPRIS_PATH, iface, self.method_call, self.get_property, None)
+        self.name, self.owned = bus_name(path), False
+        log("lecteur " + path + " relayé en " + self.name)
+        self.sync_name()
+
+    @staticmethod
+    def next_track():
+        global track_serial
+        track_serial += 1
+        return TRACK_PATH.format(n=track_serial)
+
+    def close(self):
+        self.conn.disconnect(self.closed_id)   # closed on purpose: not a lost bus
+        self.conn.close_sync(None)
+        log("lecteur " + self.path + " retiré")
+
+    # Phone connected but nothing playing and no active app (stopped, no title): no player to show.
+    # The name is released (the engine drops it: no card, no chip) and taken back when that changes.
+    def active(self):
+        return self.status() != "Stopped" or bool(self.props.get("Track", {}).get("Title"))
+
+    def sync_name(self):
+        want = self.active()
+        if want == self.owned:
+            return
+        method, args = (("RequestName", GLib.Variant("(su)", (self.name, 4))) if want   # 4 = do not wait
+                        else ("ReleaseName", GLib.Variant("(s)", (self.name,))))
+        try:
+            reply = self.conn.call_sync("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", method,
+                                        args, None, Gio.DBusCallFlags.NONE, -1, None).unpack()[0]
+        except GLib.Error as e:
+            log("nom " + self.name + " : " + method + " refusé : " + e.message)
+            return
+        if want and reply not in NAME_OWNED:
+            log("nom " + self.name + " déjà pris ailleurs (" + str(reply) + ")")
+            return
+        self.owned = want
+        log("nom " + self.name + (" pris" if want else " rendu (rien ne joue, aucune appli)"))
+
+    def status(self):
+        return STATUS.get(self.props.get("Status", ""), "Stopped")
+
+    def metadata(self):
+        track = self.props.get("Track", {})
+        meta = {"mpris:trackid": GLib.Variant("o", self.track_id)}
+        if track.get("Title"):
+            meta["xesam:title"] = GLib.Variant("s", track["Title"])
+        if track.get("Artist"):
+            meta["xesam:artist"] = GLib.Variant("as", [track["Artist"]])
+        if track.get("Album"):
+            meta["xesam:album"] = GLib.Variant("s", track["Album"])
+        if track.get("Duration"):
+            meta["mpris:length"] = GLib.Variant("x", int(track["Duration"]) * US_PER_MS)
+        return meta
+
+    def value(self, name):
+        if name in FIXED:
+            return FIXED[name]
+        if name == "Identity":
+            return GLib.Variant("s", IDENTITY.format(name=self.props.get("Name", "")).strip())
+        if name == "PlaybackStatus":
+            return GLib.Variant("s", self.status())
+        if name == "Metadata":
+            return GLib.Variant("a{sv}", self.metadata())
+        if name == "Position":
+            return GLib.Variant("x", int(self.props.get("Position", 0)) * US_PER_MS)
+        return None
+
+    def get_property(self, conn, sender, path, iface, name):
+        return self.value(name)
+
+    def method_call(self, conn, sender, path, iface, method, params, invocation):
+        if iface == ROOT_IFACE.name:
+            invocation.return_value(None)
+            return
+        if method == "PlayPause":
+            method = "Pause" if self.status() == "Playing" else "Play"
+        command = COMMANDS.get(method)
+        if not command:
+            invocation.return_dbus_error(NOT_SUPPORTED, method + " is not supported over Bluetooth")
+            return
+
+        def done(bus, result):
+            try:
+                bus.call_finish(result)
+                invocation.return_value(None)
+            except GLib.Error as e:
+                invocation.return_dbus_error(NOT_SUPPORTED, e.message)
+
+        bluez_bus.call(BLUEZ, self.path, PLAYER_IFACE, command, None, None, Gio.DBusCallFlags.NONE, -1, None, done)
+
+    def update(self, changed):
+        old_track = self.props.get("Track", {})
+        self.props.update(changed)
+        out = {}
+        if "Status" in changed:
+            out["PlaybackStatus"] = self.value("PlaybackStatus")
+        if "Track" in changed:
+            if changed["Track"] != old_track:
+                self.track_id = self.next_track()
+            out["Metadata"] = self.value("Metadata")
+        if self.active():
+            self.sync_name()                      # taken back before announcing the changes
+        if out:
+            self.emit(PLAYER_MPRIS_IFACE.name, out)
+        if "Name" in changed:
+            self.emit(ROOT_IFACE.name, {"Identity": self.value("Identity")})
+        if "Position" in changed:   # only signalled on jumps (track, resume): the engine rereads it on Seeked
+            self.conn.emit_signal(None, MPRIS_PATH, PLAYER_MPRIS_IFACE.name, "Seeked",
+                                  GLib.Variant("(x)", (int(changed["Position"]) * US_PER_MS,)))
+        self.sync_name()                          # released after announcing them
+
+    def emit(self, iface, values):
+        self.conn.emit_signal(None, MPRIS_PATH, "org.freedesktop.DBus.Properties", "PropertiesChanged",
+                              GLib.Variant("(sa{sv}as)", (iface, values, [])))
+
+
+def add(path, props):
+    if path in relays:
+        return
+    try:
+        relays[path] = Relay(path, props)
+    except GLib.Error as e:
+        log("lecteur " + path + " non relayé : " + e.message)
+
+
+def remove(path):
+    relay = relays.pop(path, None)
+    if relay:
+        relay.close()
+
+
+def on_added(bus, sender, path, iface, signal, params):
+    obj, ifaces = params.unpack()
+    if PLAYER_IFACE in ifaces:
+        add(obj, ifaces[PLAYER_IFACE])
+
+
+def on_removed(bus, sender, path, iface, signal, params):
+    obj, ifaces = params.unpack()
+    if PLAYER_IFACE in ifaces:
+        remove(obj)
+
+
+def on_changed(bus, sender, path, iface, signal, params):
+    target, changed, _ = params.unpack()
+    if target == PLAYER_IFACE and path in relays:
+        relays[path].update(changed)
+
+
+def on_appeared(bus, name, owner):
+    try:
+        objects = bus.call_sync(BLUEZ, "/", "org.freedesktop.DBus.ObjectManager", "GetManagedObjects",
+                                None, None, Gio.DBusCallFlags.NONE, -1, None).unpack()[0]
+    except GLib.Error as e:
+        log("BlueZ illisible : " + e.message)
+        return
+    for path, ifaces in objects.items():
+        if PLAYER_IFACE in ifaces:
+            add(path, ifaces[PLAYER_IFACE])
+
+
+def on_vanished(bus, name):
+    for path in list(relays):
+        remove(path)
+
+
+for member, handler, iface in (("InterfacesAdded", on_added, "org.freedesktop.DBus.ObjectManager"),
+                               ("InterfacesRemoved", on_removed, "org.freedesktop.DBus.ObjectManager"),
+                               ("PropertiesChanged", on_changed, "org.freedesktop.DBus.Properties")):
+    bluez_bus.signal_subscribe(BLUEZ, iface, member, None, None, Gio.DBusSignalFlags.NONE, handler)
+Gio.bus_watch_name_on_connection(bluez_bus, BLUEZ, Gio.BusNameWatcherFlags.NONE, on_appeared, on_vanished)
+loop.run()
+raise SystemExit(1)

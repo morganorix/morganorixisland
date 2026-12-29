@@ -1,0 +1,15 @@
+#!/bin/sh
+# Session: power off, reboot, suspend (screen locked first), lock.
+# Usage: session poweroff|reboot|suspend|lock          (src/Controller/Session.luau)
+set -u
+case "${1:-}" in
+    poweroff|reboot) exec loginctl "$1" ;;
+    suspend)
+        # no sleep unless the screen is really locked
+        "${0%/*}/lock" --wait 2>/dev/null || { echo "session : l'écran n'est pas verrouillé, mise en veille annulée" >&2; exit 1; }
+        exec loginctl suspend ;;
+    lock)
+        # applications stay open; 0 only once the screen is really locked; --enter: the lock's entrance
+        "${0%/*}/lock" --wait --enter 2>/dev/null || { echo "session : l'écran n'est pas verrouillé" >&2; exit 1; } ;;
+    *) echo "session : poweroff, reboot, suspend ou lock" >&2; exit 2 ;;
+esac

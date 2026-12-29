@@ -1,0 +1,234 @@
+#!/bin/sh
+# Screen lock: the only place that launches a lock screen, lock.plm (pleamar), else hyprlock.
+# Usage: lock          lock and stay until the screen is opened (exit 0); run again while it is not
+#        lock --wait   lock (if not already) and return 0 as soon as the screen is locked, 1 if not in time;
+#                      the launcher goes on, detached from the caller.
+#        lock --enter  alone or with --wait: take a picture of the screen first and give it to the lock
+#                      (PLEAMAR_LOCK_ENTRANCE, first launch only), for its entrance.
+# Picture: only with one screen on, not yet locked; grim missing, failing or slow: the lock starts
+# without it. Removed here alone: a second after the lock holds, and on every way out. Each launcher
+# names its own; the next one to take the guard removes those a dead launcher left.
+# The "locked" mark (MARK_NAME, src/Service/LockMark) is set here, dated 1970, before the lock starts; the
+# lock touches it once the compositor confirms, and removes it after the right password. Program ended with
+# the mark still there: started again. Three failures in a row (death, or lock not held after 8 s): hyprlock.
+# --wait gives up after 12 s. No runtime folder, guard or mark that cannot be created: hyprlock alone.
+# Never unlocks. The lock gets no command socket (PLEAMAR_SOCKETS), so `pleamar --say` cannot reach it.
+# Log: $XDG_STATE_HOME/pleamar/lock.log (errors of the lock only, never anything typed).
+# Tests (delays): LOCK_HOLD_TENTHS, LOCK_WAIT_TENTHS, LOCK_RESET_S, LOCK_PAUSE_S.
+set -u
+
+DIE_PREFIX="lock: "
+. "${0%/*}/lib/common.sh"
+root=$(cd "${0%/*}/.." && pwd) || die 1 "dossier du menu introuvable"
+
+MARK_NAME=pleamar-menu-locked
+FAILURES_MAX=3
+HOLD_TENTHS=${LOCK_HOLD_TENTHS:-80}     # time given to a lock to hold the screen
+WAIT_TENTHS=${LOCK_WAIT_TENTHS:-120}    # time given to --wait
+RESET_S=${LOCK_RESET_S:-30}             # held that long: the failures are forgotten
+PAUSE_S=${LOCK_PAUSE_S:-1}              # between two tries, once hyprlock has failed
+SHOT_LIMIT_S=0.6                        # most the whole picture may delay the lock
+SHOT_QUALITY=92                         # JPEG: quicker to write and lighter than PNG
+ERASE_AFTER_S=1                         # once held: the lock has read the picture
+
+mode='' enter=no
+for argument; do
+    case $argument in
+        --wait) mode=--wait ;;
+        --enter) enter=yes ;;
+        *) die 2 "usage : lock [--wait] [--enter]" ;;
+    esac
+done
+
+runtime=${XDG_RUNTIME_DIR:-}
+mark=$runtime/$MARK_NAME
+guard=$runtime/pleamar-menu-lock.flock      # held by the only launcher
+program=$runtime/pleamar-menu-lock.program  # what it launched last: pleamar or hyprlock
+image=$runtime/pleamar-menu-lock.$$.jpg     # picture of the screen, for the entrance: this launcher's
+entrance=''                                 # picture for the next launch
+
+# Removes the pictures dead launchers left. Only by who holds the guard: a live launcher's stays.
+sweep_images() { rm -f "$runtime"/pleamar-menu-lock*.jpg* 2>/dev/null; }
+
+# True if the compositor says the session is locked.
+locked() { hyprctl locked 2>/dev/null | grep -qw true; }
+
+# True once the lock has touched the mark.
+touched() { [ -e "$mark" ] && [ "$(stat -c %Y "$mark" 2>/dev/null || echo 0)" != 0 ]; }
+
+# True if the screen is really locked: hyprlock has no mark of its own.
+held() {
+    if [ "$(r "$program")" = hyprlock ]; then locked; else touched && locked; fi
+}
+
+# Returns once the command succeeds; dies after WAIT_TENTHS.
+wait_for() {
+    n=0
+    until "$1"; do
+        [ "$n" -lt "$WAIT_TENTHS" ] || die 1 "l'écran n'est pas verrouillé"
+        sleep 0.1
+        n=$((n + 1))
+    done
+}
+
+# Removes this launcher's picture, whole or half written, and gives the signals their default back.
+drop_image() {
+    entrance=''
+    [ -z "$runtime" ] || rm -f "$image" "$image.tmp" 2>/dev/null
+    trap - HUP INT TERM
+}
+
+# Removes the picture a bit later, aside: the watch of the lock does not wait. Never killed: it only
+# removes this launcher's picture, and its number may by then belong to another program.
+erase_later() {
+    (sleep "$ERASE_AFTER_S"; rm -f "$image") </dev/null >/dev/null 2>&1 9>&- &
+}
+
+# Takes the picture into $entrance; left empty if anything is not right.
+shoot() {
+    previous_umask=$(umask)
+    umask 077
+    # one limit for all the commands: timeout kills its whole group
+    # the script comes on standard input: no command of it may read it
+    if timeout -s KILL "$SHOT_LIMIT_S" sh -s -- "$SHOT_QUALITY" "$image.tmp" 2>>"$log" 9>&- <<'END' &&
+        ! hyprctl locked </dev/null 2>/dev/null | grep -qw true || exit 1
+        [ "$(hyprctl monitors </dev/null 2>/dev/null | grep -c "^Monitor ")" = 1 ] || exit 1
+        exec grim -t jpeg -q "$1" "$2" </dev/null
+END
+        [ -s "$image.tmp" ] && mv -f "$image.tmp" "$image"; then
+        entrance=$image
+    else
+        rm -f "$image.tmp"
+    fi
+    umask "$previous_umask"
+}
+
+# Locks with hyprlock and nothing else; never returns. With --wait: detached, 0 once locked.
+hyprlock_alone() {
+    drop_image
+    # the leftovers too, if no launcher holds the guard
+    (exec 8>>"$guard" && flock -n 8 && sweep_images) 2>/dev/null
+    [ "$mode" = --wait ] || exec hyprlock
+    setsid hyprlock </dev/null >/dev/null 2>&1 &
+    wait_for locked
+    exit 0
+}
+
+# No usable runtime folder: no mark, no single launcher, so hyprlock alone.
+{ [ -n "$runtime" ] && [ -d "$runtime" ] && [ -w "$runtime" ]; } || hyprlock_alone
+# a guard that cannot be opened would end the shell with nothing locked (`:` would too)
+true 2>/dev/null >>"$guard" || hyprlock_alone
+
+if [ "$mode" = --wait ]; then
+    enter_option=
+    [ "$enter" = no ] || enter_option=--enter
+    # no launcher yet: forget what an older one left, then start one that outlives the caller
+    if flock -n "$guard" true; then
+        : >"$program"
+        touch -d @0 "$mark" || hyprlock_alone
+        setsid "$root/bin/lock" ${enter_option:+"$enter_option"} </dev/null >/dev/null 2>&1 &
+    fi
+    wait_for held
+    exit 0
+fi
+
+# A single launcher: another one follows it, and takes over only if the mark is left behind.
+exec 9>>"$guard"
+takeover=no
+if ! flock -n 9; then
+    flock 9 || die 1 "verrou de fichier refusé"
+    [ -e "$mark" ] || exit 0
+    takeover=yes
+    unset PLEAMAR_LOCK_CURTAIN
+fi
+
+# Each launcher removes only its own picture; the holder of the guard is alone to take one, so it also
+# removes those dead launchers left.
+sweep_images
+trap drop_image EXIT
+
+# Log, rewritten at each lock; unwritable: none, the lock starts anyway.
+log_dir=${XDG_STATE_HOME:-$HOME/.local/state}/pleamar
+log=$log_dir/lock.log
+previous_umask=$(umask)
+umask 077
+if mkdir -p "$log_dir" 2>/dev/null && true 2>/dev/null >>"$log"; then
+    [ "$takeover" = yes ] || : >"$log"
+    chmod 600 "$log"
+else
+    log=/dev/null
+fi
+umask "$previous_umask"
+
+# One line in the log.
+note() { printf '%s %s\n' "$(date +%T)" "$1" >>"$log"; }
+
+# The lock reads the menu's colors, font and language: its data folder points to the menu's one.
+share_data lock 2>>"$log"
+
+find_engine
+cd "$root" || die 1 "dossier du menu introuvable"
+
+# Starts lock.plm in the background ($pid): errors to the log, no descriptor of the launcher.
+launch() {
+    (
+        unset PLEAMAR_DEBUG_KEYS     # would log every key
+        unset PLEAMAR_LOCK_ENTRANCE
+        [ -z "$entrance" ] || export PLEAMAR_LOCK_ENTRANCE="$entrance"
+        export PLEAMAR_SOCKETS=/dev/null/none MIMALLOC_PURGE_DELAY=0
+        exec ${wrapper:+"$wrapper"} "$engine" --scene lock.plm --no-hud
+    ) </dev/null >/dev/null 2>>"$log" 9>&- &
+    pid=$!
+}
+
+failures=0 pause=no
+while :; do
+    echo pleamar >"$program"
+    # without a mark, an opening cannot be told from a death
+    touch -d @0 "$mark" || { note "marque impossible à poser, hyprlock seul"; echo hyprlock >"$program"; hyprlock_alone; }
+    # a picture for the first launch only, never after a launcher or a lock died
+    if [ "$enter" = yes ] && [ "$takeover" = no ]; then
+        # a signal while the picture exists still removes it (through EXIT)
+        trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM
+        shoot
+        [ -n "$entrance" ] || drop_image
+    fi
+    enter=no
+    launch
+    entrance=''
+    unset PLEAMAR_LOCK_CURTAIN     # no curtain any more for a lock started again
+    since='' n=0
+    # until the lock holds, ends, or is too late
+    while kill -0 "$pid" 2>/dev/null && [ -e "$mark" ]; do
+        if touched; then
+            since=$(date +%s)
+            [ ! -e "$image" ] || erase_later
+            break
+        fi
+        if [ "$n" -ge "$HOLD_TENTHS" ]; then
+            note "verrou non tenu"
+            kill -KILL "$pid" 2>/dev/null
+            break
+        fi
+        sleep 0.1
+        n=$((n + 1))
+    done
+    wait "$pid"
+    code=$?
+    [ -e "$mark" ] || exit 0
+    drop_image
+    if [ -n "$since" ] && [ $(($(date +%s) - since)) -ge "$RESET_S" ]; then failures=0; fi
+    failures=$((failures + 1))
+    note "verrou terminé sans ouverture (code $code), échec $failures"
+    if [ "$failures" -ge "$FAILURES_MAX" ]; then
+        note "repli sur hyprlock"
+        echo hyprlock >"$program"
+        if hyprlock </dev/null >/dev/null 2>>"$log" 9>&-; then
+            rm -f "$mark"
+            exit 0
+        fi
+        note "hyprlock absent ou en échec"
+        failures=0 pause=yes
+    fi
+    [ "$pause" = no ] || sleep "$PAUSE_S"
+done

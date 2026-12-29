@@ -1,0 +1,30 @@
+part PageAppFolder {
+    // Page of one application folder: its applications and their context menu.
+    page appFolder "Folder" {
+        //  The list, at least as high as the context menu (otherwise a small folder would clip the menu).
+        let LIST_MIN_HEIGHT = MENU_HEIGHT - PAGE_HEAD_HEIGHT
+        column pg_app_folder { at: PAGE_X, PAGE_Y
+            Page(folderName, navigateBack) {
+                //  Engine window: the `for` alone in the `view:` column (not through a slot), the engine
+                //  sets `app_folder_list.first`, the logic slices it and `.total` (src/Controller/Apps.luau).
+                column app_folder_list { view: PAGE_WIDTH, max(min(app_folder_list.content, APPS_VIEW_HEIGHT), LIST_MIN_HEIGHT); gap: GAP
+                    for a in appFolder {
+                        Vanish(not a.isLeaving, PAGE_WIDTH, ROW2_HEIGHT, card, corner: RADIUS_CARD) {
+                            whole { AppRow(a, appLaunch, appStar, navigateTo, navPoint, isSelected: view == appFolder and nav == a.index, rank: a.index, isMenu: true, on_menu: appMoveAsk) }
+                        }
+                    }
+                }
+            }
+        }
+        //  Context menu: placed on right click (menu.plm: appMenuX, appMenuY), kept within the page. The zone that
+        //  catches a click elsewhere (its rules are in menu.plm) is declared before the menu: the press goes to the zone declared last.
+        zone box menu_away { from: pillX, 0; size: pillWidth, pillHeight; show: isAppMenuShown; active: isAppMenuShown }
+        group { move: appMenuX, appMenuY
+            Vanish(isAppMenuShown, MENU_WIDTH, MENU_HEIGHT, card2, corner: RADIUS_CARD, uid: appMenuIdentifier, isFresh: true) {
+                ContextMenu {
+                    for c in appMoveTo { SelectItem(c.name, c.on, appMove, c.rank, w: MENU_WIDTH - 2 * MENU_PAD) }
+                }
+            }
+        }
+    }
+}

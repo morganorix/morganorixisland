@@ -1,0 +1,28 @@
+# The sign of curtain.plm: a dot and three waves which widen and fade (Motion.Sonar: 0.8 turn a second).
+Window.SetBackgroundTopColor(16 / 255, 20 / 255, 24 / 255);
+Window.SetBackgroundBottomColor(16 / 255, 20 / 255, 24 / 255);
+STEPS = 36;
+WAVES = 3;
+TURN = 0.8 / 50;    # share of a turn per image, 50 images a second
+
+fun centre(sprite, image, z) {
+    sprite.SetPosition(Window.GetX() + Window.GetWidth() / 2 - image.GetWidth() / 2,
+                       Window.GetY() + Window.GetHeight() / 2 - image.GetHeight() / 2, z);
+}
+for (i = 0; i < STEPS; i++) ring[i] = Image("ring-" + i + ".png");
+for (i = 0; i < WAVES; i++) { wave[i] = Sprite(ring[0]); centre(wave[i], ring[0], 1); }
+dot_image = Image("dot.png");
+dot = Sprite(dot_image);
+centre(dot, dot_image, 2);
+phase = 0;
+fun refresh() {
+    phase += TURN;
+    if (phase >= 1) phase -= 1;
+    for (i = 0; i < WAVES; i++) {
+        share = phase + i / WAVES;
+        if (share >= 1) share -= 1;
+        wave[i].SetImage(ring[Math.Int(share * STEPS)]);
+        wave[i].SetOpacity(1 - share);
+    }
+}
+Plymouth.SetRefreshFunction(refresh);

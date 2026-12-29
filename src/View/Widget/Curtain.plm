@@ -1,0 +1,15 @@
+// Loading curtain (curtain.plm): the theme color over the whole screen and its sign.
+
+import "../Theme/Tokens.plm"
+import "../Theme/Motion.plm"
+
+library Curtain {
+    // The theme color over `w × h`, with a sonar around a dot at its centre.
+    component LoadingCurtain(w: number, h: number) {
+        size: w, h
+        let screenScale = min(w / LOCK_REF_WIDTH, h / LOCK_REF_HEIGHT)
+        box { from: 0, 0; size: w, h; color: background }
+        Sonar(true, 0.5 * w, 0.5 * h, ink, r0: CURTAIN_RING * screenScale, reach: CURTAIN_REACH * screenScale, rim: CURTAIN_RIM * screenScale)
+        ellipse { at: 0.5 * w, 0.5 * h; radius: CURTAIN_DOT * screenScale; color: ink }
+    }
+}

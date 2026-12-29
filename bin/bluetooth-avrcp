@@ -1,0 +1,28 @@
+#!/bin/sh
+# Player announced by a Bluetooth phone (AVRCP, org.bluez.MediaPlayer1).
+# Usage: bluetooth-avrcp <address XX:XX:XX:XX:XX:XX> info|refresh        (src/Controller/Sound.luau)
+#   info    : one line "name<TAB>duration" (track duration in ms, 0 if empty); nothing if no player.
+#   refresh : drops then restores the control profile (110e): rereads the player, sound not cut.
+set -u
+LC_ALL=C; export LC_ALL
+AVRCP=0000110e-0000-1000-8000-00805f9b34fb
+. "$(dirname "$0")/lib/bluetooth-addr.sh"
+. "$(dirname "$0")/lib/bus-property.sh"
+bluetooth_addr bluetooth-avrcp "${1:-}"
+addr=$1
+case "${2:-}" in
+    refresh)
+        timeout 10 bluetoothctl disconnect "$addr" "$AVRCP" >/dev/null 2>&1
+        exec timeout 10 bluetoothctl connect "$addr" "$AVRCP" ;;
+    info) ;;
+    *) echo "bluetooth-avrcp : info ou refresh" >&2; exit 2 ;;
+esac
+dev=$(printf '%s' "$addr" | tr ':a-f' '_A-F')
+path=$(timeout 5 busctl tree --list org.bluez 2>/dev/null | grep -E "/dev_${dev}/.*player[0-9]+\$" | head -n1)
+[ -n "$path" ] || exit 0
+# busctl: `s "Spotify"` for Name; `a{sv} 2 "Duration" u 215000 …` for Track.
+name=$(bus_property --system org.bluez "$path" org.bluez.MediaPlayer1 Name \
+    | sed -n 's/^s "\(.*\)"$/\1/p' | tr -d '\t')
+dur=$(bus_property --system org.bluez "$path" org.bluez.MediaPlayer1 Track \
+    | sed -n 's/.*"Duration" u \([0-9][0-9]*\).*/\1/p' | head -n1)
+printf '%s\t%s\n' "$name" "${dur:-0}"

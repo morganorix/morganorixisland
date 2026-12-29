@@ -1,0 +1,65 @@
+part PageKeyboard {
+    // Keyboard page: layout, key repeat and backlight.
+    page keyboard "Keyboard" {
+        let TEST_WIDTH = SELECT_WIDTH                       // test field: the width of the lists, aligned on them
+        let isKeyboardAwaited = isKeyboardListWaiting or isKeyboardValuesWaiting
+        let isKeyboardSeen = open and view == keyboard
+        column pg_keyboard { at: PAGE_X, PAGE_Y
+            Page("KEYBOARD", navigateBack) {
+                BrightnessRow(keyboardBacklightLevel, isKeyboardBacklightPresent, keyboardBacklightSet, sliderGrab, icon: Icons.keyboard, label: "Keyboard") { show: isKeyboardBacklightPresent }
+                //  Typing (Service/KeyboardInput): each choice is applied and saved at once.
+                // pleamar-lint: allow repeated-sequence -- a page lists its fields in the order it wants; the content of each one is its own
+                Section("Typing")
+                FieldRow(Icons.translate, "Layout") {
+                    Select(keyboardLayoutName, isKeyboardLayoutOpen, keyboardLayoutMenu, keyboardLayoutList.count, isWaiting: isKeyboardAwaited, isSeen: isKeyboardSeen) {
+                        for l in keyboardLayoutList { SelectItem(l.name, l.on, keyboardLayoutSet, l.index) }
+                    }
+                }
+                FieldRow(Icons.keyboard, "Variant") {
+                    Select(keyboardVariantName, isKeyboardVariantOpen, keyboardVariantMenu, keyboardVariantList.count, isWaiting: isKeyboardAwaited, isSeen: isKeyboardSeen) {
+                        for v in keyboardVariantList { SelectItem(v.name, v.on, keyboardVariantSet, v.index) }
+                    }
+                }
+                FieldRow(Icons.hourglass, "Repeat delay") {
+                    Select(keyboardRepeatDelayName, isKeyboardRepeatDelayOpen, keyboardRepeatDelayMenu, keyboardRepeatDelayList.count, isWaiting: isKeyboardAwaited, isSeen: isKeyboardSeen) {
+                        for d in keyboardRepeatDelayList { SelectItem(d.name, d.on, keyboardRepeatDelaySet, d.index) }
+                    }
+                }
+                BrightnessRow(keyboard_repeat_rate, true, keyboardRepeatRateSet, sliderGrab, icon: Icons.gauge, label: "Repeat rate",
+                              isPercentShown: false, value: keyboardRepeatRateLabel,
+                              isWaiting: isKeyboardAwaited, isSeen: isKeyboardSeen, waitCount: 1)
+                //  Test field: holding a key shows the delay and the speed.
+                FieldRow(Icons.enter, "Try it") {
+                    group { size: TEST_WIDTH, CTL_HEIGHT
+                        Field(TEST_WIDTH, isLit: isKeyboardTestFocus)
+                        input keyboardTest { at: FIELD_PAD, CTL_HEIGHT / 2 - FIELD_TEXT_HEIGHT / 2
+                                              width: TEST_WIDTH - 2 * FIELD_PAD; size: FONT_SIZE_INPUT; color: ink; family: Theme.font
+                                              placeholder: "Hold a key"; selection: ring; label: "Try the key repeat" }
+                    }
+                }
+                FieldRow(Icons.textSize, "Caps Lock") {
+                    Select(keyboardCapsLockName, isKeyboardCapsLockOpen, keyboardCapsLockMenu, keyboardCapsLockList.count, isWaiting: isKeyboardAwaited, isSeen: isKeyboardSeen) {
+                        for c in keyboardCapsLockList { SelectItem(c.name, c.on, keyboardCapsLockSet, c.index) }
+                    }
+                }
+                FieldRow(Icons.font, "Compose key") {
+                    Select(keyboardComposeName, isKeyboardComposeOpen, keyboardComposeMenu, keyboardComposeList.count, isWaiting: isKeyboardAwaited, isSeen: isKeyboardSeen) {
+                        for c in keyboardComposeList { SelectItem(c.name, c.on, keyboardComposeSet, c.index) }
+                    }
+                }
+                //  Backlight, driver side (Service/KeyboardBacklight): absent, the section does not exist.
+                Section("Backlight") { show: isKeyboardBacklightTimeoutPresent }
+                FieldRow(Icons.sleep, "Turn off after") {
+                    show: isKeyboardBacklightTimeoutPresent
+                    Select(keyboardBacklightTimeoutName, isKeyboardBacklightTimeoutOpen, keyboardBacklightTimeoutMenu, keyboardBacklightTimeoutList.count) {
+                        for t in keyboardBacklightTimeoutList { SelectItem(t.name, t.on, keyboardBacklightTimeoutSet, t.index) }
+                    }
+                }
+                SwitchRow(Icons.keyboard, "Wake on typing", "A key press lights it up", isKeyboardBacklightWakeOnTyping,
+                          keyboardBacklightWakeOnTypingFlip) { show: isKeyboardBacklightWakePresent }
+                SwitchRow(Icons.mouse, "Wake on touchpad", "Touching the touchpad lights it up", isKeyboardBacklightWakeOnTouchpad,
+                          keyboardBacklightWakeOnTouchpadFlip) { show: isKeyboardBacklightWakePresent }
+            }
+        }
+    }
+}

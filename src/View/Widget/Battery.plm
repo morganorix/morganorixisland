@@ -1,0 +1,115 @@
+// Battery page: the header (segmented gauge) and the power mode cards.
+
+import "../Theme/Tokens.plm"
+import "../Theme/Icons.plm"
+import "../Theme/Type.plm"
+import "../Theme/Motion.plm"
+import "../Component/Surfaces.plm"
+import "../Component/Controls.plm"
+import "../Component/Waiting.plm"
+
+library BatteryUi {
+    let GAUGE_HEIGHT = 8                             // height of a gauge segment
+    let GAUGE_SEGS = 10                         // number of segments…
+    let GAUGE_STEP = 100 / GAUGE_SEGS           // …each is worth this many percent
+    let GAUGE_SEG_GAP = 3                       // gap between segments
+    let GAUGE_SWEEP = 120                       // trail of the glow (plugged in)
+    let BAT_HEAD_HEIGHT = HEAD_HEIGHT + SPACE_SMALL + GAUGE_HEIGHT + SPACE_EXTRA_LARGE    // header: title, subtitle, gauge
+    let MODE_HEIGHT = 64                             // power mode card
+    let BAT_WAIT_WIDTH = 26                     // grey bar of the awaited percentage (two digits)…
+    let BAT_WAIT_LINE = 10                      // …and its height
+    let MODE_ICON_X = 24                        // center of the icon of a mode card
+    let MODE_TEXT_X = 46                        // start of its text
+    let MODE_SEEN = 0.01                        // active frame: above this, it is drawn
+
+    //  Charge gauge in thin segments: filled up to `level` (0..100, green), off beyond;
+    //  `isLive` (plugged in): an amber glow sweeps it in a loop (Motion.Sweep).
+    component BatteryGauge(level: number, isLive: bool, w: number = PAGE_WIDTH - 2 * CARD_IN) {
+        let segmentWidth = (w - (GAUGE_SEGS - 1) * GAUGE_SEG_GAP) / GAUGE_SEGS
+        size: w, GAUGE_HEIGHT
+        repeat i in 0..GAUGE_SEGS {
+            let segmentX = i * (segmentWidth + GAUGE_SEG_GAP)
+            box { from: segmentX, 0; size: segmentWidth, GAUGE_HEIGHT; corner: RADIUS_CHIP; color: line }
+            box { from: segmentX, 0; size: segmentWidth * clamp((level - i * GAUGE_STEP) / GAUGE_STEP, 0, 1), GAUGE_HEIGHT; corner: RADIUS_CHIP; color: green }
+        }
+        Sweep(isLive, w, GAUGE_HEIGHT / 2, amber, span: GAUGE_SWEEP, h: GAUGE_HEIGHT)
+    }
+
+    //  Header of the Battery page: icon (plug if plugged in, else battery), title, state (`sub`),
+    //  on the right the uptime badge (`up`) and the percentage (`percent`), the gauge below.
+    //  `isWaiting`: not read yet, grey bars stand for the percentage and the gauge.
+    component BatteryHead(isPlugged: bool, sub: text, up: text, percent: text, level: number, w: number = PAGE_WIDTH,
+                          isWaiting: bool = false, isSeen: bool = true) {
+        Plate(w, BAT_HEAD_HEIGHT) {
+            Glyph(if(isPlugged, Icons.plug, Icons.battery), sz: ICON_LARGE, tone: ink, x: ICON_X, y: HEAD_TITLE_Y, ax: ALPHA_MID, ay: ALPHA_MID, fade: ALPHA_REST)
+            TwoLines("Battery", sub)
+            Title(percent, x: w - CARD_IN, y: HEAD_TITLE_Y, ax: ALPHA_END, ay: ALPHA_MID) { show: not isWaiting }
+            group { move: w - CARD_IN - BAT_WAIT_WIDTH, HEAD_TITLE_Y - BAT_WAIT_LINE / 2
+                WaitBar(BAT_WAIT_WIDTH, BAT_WAIT_LINE, isWaiting, isLit: isSeen, delay: WAIT_DELAY)
+            }
+            row { at: w - CARD_IN, HEAD_SUB_Y; anchor: right middle; gap: SPACE_EXTRA_SMALL; align: center
+                Glyph(Icons.hourglass, sz: ICON_SMALL)
+                Meta(up)
+            }
+            group { move: CARD_IN, HEAD_HEIGHT + SPACE_SMALL
+                group { show: not isWaiting; BatteryGauge(level, isPlugged, w - 2 * CARD_IN) }
+                WaitBar(w - 2 * CARD_IN, GAUGE_HEIGHT, isWaiting, isLit: isSeen, corner: RADIUS_CHIP, delay: WAIT_DELAY)
+            }
+        }
+    }
+
+    //  Power mode card: icon, title, subtitle; on hover its background makes a bubble (Motion.Pop);
+    //  the active card (`on`) has a green frame (settle spring). `press(arg)` chooses the mode.
+    //  `isPlain`: no subtitle, the title is centered vertically. `isWaiting`: the mode in use is not read yet,
+    //  the card is grey under its real title and icon, the subtitle is not drawn while the grey shows, and none is framed.
+    component ModeCard(icon: text, title: text, sub: text, isOn: bool, press: event, arg: number = 0, w: number = PAGE_WIDTH, isPlain: bool = false,
+                       isWaiting: bool = false, isSeen: bool = true) {
+        prop onBack = 0 ~settle
+        follow onBack = if(isOn and not isWaiting, 1, 0)
+        let centerY = MODE_HEIGHT / 2
+        prop pop = 0 ~gum
+        size: w, MODE_HEIGHT
+        Pop(pop, w / 2, centerY) {
+            ActFace(w, MODE_HEIGHT, hit.hover, hit.pressed)
+            box { from: 0, 0; size: w, MODE_HEIGHT; corner: RADIUS_CARD; stroke: EDGE_WIDTH; color: green; opacity: onBack * ALPHA_FULL; show: onBack > MODE_SEEN }
+        }
+        WaitBar(w, MODE_HEIGHT, isWaiting, isLit: isSeen, corner: RADIUS_CARD, delay: WAIT_DELAY)
+        RowIcon(icon, centerY, x: MODE_ICON_X)
+        Title(title, x: MODE_TEXT_X, y: if(isPlain, centerY, centerY - SPACE_SMALL), ay: ALPHA_MID, w: w - MODE_TEXT_X - CARD_EDGE)
+        WaitGate(w, MODE_HEIGHT, isWaiting, delay: WAIT_DELAY, isReplaced: true) {
+            Meta(sub, x: MODE_TEXT_X, y: centerY + SPACE_SMALL, ay: ALPHA_MID, w: w - MODE_TEXT_X - CARD_EDGE) { show: not isPlain }
+        }
+        zone box hit { from: 0, 0; size: w, MODE_HEIGHT; corner: RADIUS_CARD; cursor: pointer }
+        on enter hit { impulse pop POP_KICK }
+        on press hit { emit press(arg) }
+    }
+
+    let BAT_FULL = 80                           // home button, on battery: green from this level (%), otherwise blue…
+    let BAT_WARN = 50                           // …orange under this one…
+    let BAT_LOW = 20                            // …and red under this one
+    let TONE_MID = 1                            // color ranks: 0 green, then blue…
+    let TONE_WARN = 2                           // …orange…
+    let TONE_LOW = 3                            // …red
+    let TONE_PLUG = 4                           // plugged in (for the bubble only)
+
+    //  Battery button of home: icon and "{level} %". Plugged in: battery with lightning, electric yellow (`volt`);
+    //  on battery: green, blue, orange, red by level. Change of color or state: the color cross
+    //  fades (settle) and the background makes the hover bubble (`ActIcon(kick:)`). The two buttons (computed icon refused by
+    //  Glyph) fade into each other; only the one of the current state is clickable.
+    component BatteryButton(level: number, isPlugged: bool, press: event, w: number, lw: number) {
+        let band = if(level < BAT_LOW, TONE_LOW, if(level < BAT_WARN, TONE_WARN, if(level < BAT_FULL, TONE_MID, 0)))
+        prop tone = 0 ~settle
+        follow tone = band
+        prop plugProgress = 0 ~settle
+        follow plugProgress = if(isPlugged, 1, 0)
+        let fore = if(tone < 1, mix(green, cool, tone), if(tone < 2, mix(cool, amber, tone - 1), mix(amber, red, tone - 2)))
+        let kick = if(isPlugged, TONE_PLUG, band)
+        size: w + lw, w
+        group { opacity: plugProgress
+            ActIcon(Icons.batteryCharging, press, w: w, glyph: ICON_LARGE, label: "{level} %", lw: lw, fore: volt, kick: kick, isEnabled: isPlugged)
+        }
+        group { opacity: 1 - plugProgress
+            ActIcon(Icons.battery, press, w: w, glyph: ICON_LARGE, label: "{level} %", lw: lw, fore: fore, kick: kick, isEnabled: not isPlugged)
+        }
+    }
+}

@@ -1,0 +1,187 @@
+#!/usr/bin/env bash
+# Default applications per use (browser, mail…), for Controller/DefaultApps.luau.
+#   default-apps list                  one line per candidate: use<TAB>id<TAB>name<TAB>current (0|1)
+#                                      current: default app of at least one type of the use
+#                                      plus one line with 2 per use for a default app that is not a candidate
+#                                      (hidden, or without a type of the use): shown, never chosen; none
+#                                      without a .desktop
+#   default-apps set <use> <id>        xdg-mime default on every type of the use (+ xdg-settings for the browser);
+#                                      use with a family: also each family MIME the app declares
+# Types of a use: its MIMES; video also takes every video/… type known to the system (mime/types).
+# Only source of the table of uses below. Candidate: a visible .desktop whose MimeType= covers at least
+# one MIME of the use or its family; the first found wins per id (XDG_DATA_HOME, then XDG_DATA_DIRS).
+set -u
+
+declare -A MIMES=(
+    [browser]="x-scheme-handler/http x-scheme-handler/https text/html"
+    [mail]="x-scheme-handler/mailto"
+    [files]="inode/directory"
+    [video]="video/mp4 video/x-matroska video/webm"
+    [music]="audio/mpeg audio/flac audio/ogg"
+    [images]="image/png image/jpeg"
+    [text]="text/plain"
+    [pdf]="application/pdf"
+)
+ORDER=(browser mail files video music images text pdf)
+# Family of a use: every "family/…" type the chosen app can open follows it (avi, wav, webp…).
+declare -A FAMILY=([video]=video/ [music]=audio/ [images]=image/)
+# Video types that mime/types lacks: xdg-mime names .ts files video/MP2T (capitals), and mxf is not under video/.
+VIDEO_EXTRA=(video/MP2T application/mxf)
+QUERY_JOBS=8
+
+# XDG data folders, the user's first.
+data_dirs() {
+    local dd
+    printf '%s\n' "${XDG_DATA_HOME:-$HOME/.local/share}"
+    IFS=: read -ra dd <<<"${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
+    printf '%s\n' "${dd[@]}"
+}
+
+# The types of a use, one per line, without duplicates, MIMES first.
+types_of() {
+    local d files=()
+    {
+        printf '%s\n' ${MIMES[$1]}
+        if [ "$1" = video ]; then
+            while IFS= read -r d; do files+=("$d/mime/types"); done < <(data_dirs)
+            LC_ALL=C grep -shxE 'video/[A-Za-z0-9.+_-]+' "${files[@]}"
+            printf '%s\n' "${VIDEO_EXTRA[@]}"
+        fi
+    } | awk '!seen[$0]++'
+}
+
+# id<TAB>path of each .desktop, the first of each id.
+desktop_files() {
+    local dirs=() d
+    while IFS= read -r d; do dirs+=("$d/applications"); done < <(data_dirs)
+    for d in "${dirs[@]}"; do
+        [ -d "$d" ] || continue
+        find "$d" -name '*.desktop' -print0 | while IFS= read -r -d '' f; do
+            id=${f#"$d"/}
+            printf '%s\t%s\n' "${id//\//-}" "$f"
+        done
+    done | awk -F'\t' '!seen[$1]++'
+}
+
+# name<TAB>MimeType of the entry; nothing if hidden or without MimeType.
+entry() {
+    awk -F= '
+        /^\[/ { inside = ($0 == "[Desktop Entry]"); next }
+        !inside { next }
+        $1 == "Name" && name == "" { name = substr($0, 6) }
+        $1 == "MimeType" { mime = substr($0, 10) }
+        ($1 == "NoDisplay" || $1 == "Hidden") && $2 == "true" { skip = 1 }
+        END { if (!skip && mime != "") { printf "%s\037%s\n", name, mime } }
+    ' "$1"
+}
+
+# One awk for all the .desktop files of desktop_files: one line per file,
+# id, listable (0|1: neither hidden nor without MimeType), Name of the list, first Name, MimeType,
+# separated by \037.
+entries() {
+    desktop_files | awk '{
+        tab = index($0, "\t")
+        id = substr($0, 1, tab - 1); path = substr($0, tab + 1)
+        inside = skip = seen = 0; name = first = mime = ""
+        while ((getline line < path) > 0) {
+            if (line ~ /^\[/) { inside = (line == "[Desktop Entry]"); continue }
+            if (!inside) continue
+            split(line, part, "=")
+            if (part[1] == "Name") {
+                if (name == "") name = substr(line, 6)
+                if (!seen) { first = substr(line, 6); seen = 1 }
+            }
+            if (part[1] == "MimeType") mime = substr(line, 10)
+            if ((part[1] == "NoDisplay" || part[1] == "Hidden") && part[2] == "true") skip = 1
+            delete part
+        }
+        close(path)
+        printf "%s\037%d\037%s\037%s\037%s\n", id, (!skip && mime != ""), name, first, mime
+    }'
+}
+
+# Safe identifier for xdg-mime: no option (leading "-") nor special character; shared by `list` and `set`.
+valid_id() { [[ $1 =~ ^[A-Za-z0-9][A-Za-z0-9._+-]*$ ]]; }
+
+# type<TAB>default id.desktop for each type read on stdin, QUERY_JOBS queries at a time.
+defaults_of() {
+    xargs -r -P "$QUERY_JOBS" -n 1 sh -c 'printf "%s\t%s\n" "$1" "$(xdg-mime query default "$1" 2>/dev/null)"' _
+}
+
+# use<TAB>id.desktop for each application that is the default of at least one type of the use.
+current_apps() {
+    local u m id
+    local -A default_of=()
+    while IFS=$'\t' read -r m id; do default_of[$m]=$id; done < <(for u in "${ORDER[@]}"; do types_of "$u"; done | defaults_of)
+    for u in "${ORDER[@]}"; do
+        while IFS= read -r m; do
+            [ -z "${default_of[$m]:-}" ] || printf '%s\t%s\n' "$u" "${default_of[$m]}"
+        done < <(types_of "$u")
+    done
+    id=$(xdg-settings get default-web-browser 2>/dev/null)
+    [ -z "$id" ] || printf 'browser\t%s\n' "$id"
+}
+
+cmd_list() {
+    local -A is_current=() first_of=() listed=()
+    local u id ok name first mimes hit m key
+    # Both readings at the same time: the queries of the defaults are the slow part.
+    exec 3< <(current_apps) 4< <(entries)
+    while IFS=$'\t' read -r u id; do is_current[$u/$id]=1; done <&3
+    {
+        while IFS=$'\037' read -r id ok name first mimes; do
+            first_of[$id]=$first
+            [ "$ok" = 1 ] && valid_id "${id%.desktop}" || continue
+            for u in "${ORDER[@]}"; do
+                hit=0
+                for m in ${MIMES[$u]}; do
+                    case ";$mimes;" in *";$m;"*) hit=1; break ;; esac
+                done
+                if [ -n "${FAMILY[$u]:-}" ]; then
+                    case ";$mimes" in *";${FAMILY[$u]}"*) hit=1 ;; esac
+                fi
+                [ "$hit" = 1 ] || continue
+                printf '%s\t%s\t%s\t%s\n' "$u" "${id%.desktop}" "${name:-${id%.desktop}}" "${is_current[$u/$id]:-0}"
+                listed[$u/$id]=1
+            done
+        done <&4
+        for key in "${!is_current[@]}"; do
+            u=${key%%/*} id=${key#*/}
+            [ -z "${listed[$key]:-}" ] && [ -n "${first_of[$id]+x}" ] || continue
+            name=${first_of[$id]}
+            printf '%s\t%s\t%s\t2\n' "$u" "${id%.desktop}" "${name:-${id%.desktop}}"
+        done
+    } | LC_ALL=C sort -t $'\t' -s -k1,1 -k3,3f
+}
+
+cmd_set() {
+    local usage=${1:-} id=${2:-} m
+    [ -n "${MIMES[$usage]+x}" ] || { echo "usage inconnu : $usage" >&2; return 2; }
+    valid_id "$id" || { echo "identifiant invalide : $id" >&2; return 2; }
+    id=${id%.desktop}.desktop
+    local all fam=${FAMILY[$usage]:-} file name mimes
+    read -ra all <<<"${MIMES[$usage]}"
+    [ "$usage" != video ] || mapfile -t all < <(types_of video)   # the other uses have their MIMES only
+    if [ -n "$fam" ]; then
+        file=$(desktop_files | awk -F'\t' -v id="$id" '$1 == id { print $2; exit }')
+        [ -n "$file" ] || { echo "application introuvable : $id" >&2; return 1; }
+        IFS=$'\037' read -r name mimes < <(entry "$file")
+        local -A seen=()
+        local list=()
+        for m in "${all[@]}"; do seen[$m]=1; done
+        IFS=';' read -ra list <<<"${mimes:-}"
+        for m in "${list[@]}"; do
+            case "$m" in "$fam"?*) [ -n "${seen[$m]:-}" ] || { all+=("$m"); seen[$m]=1; } ;; esac
+        done
+    fi
+    xdg-mime default "$id" "${all[@]}" || return 1
+    if [ "$usage" = browser ]; then xdg-settings set default-web-browser "$id" || return 1; fi
+}
+
+case "${1:-}" in
+    list) cmd_list ;;
+    set)
+        shift
+        cmd_set "$@" ;;
+    *) echo "usage : default-apps list | set <usage> <id>" >&2; exit 2 ;;
+esac

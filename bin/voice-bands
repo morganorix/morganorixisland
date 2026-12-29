@@ -1,0 +1,177 @@
+#!/usr/bin/env python3
+# Low, mid and high levels of a conversation (Discord or Element call, phone linked by Bluetooth), for the
+# voice drop and pill waves (src/View/Layout/Bar.plm). Listens with parec, mono 4 kHz, to the default mic (your voice) and
+# the default output monitor (others' voices), writes nothing to disk. Every 33 ms, writes
+# `fact voiceLow|voiceMid|voiceHigh <0..1>` on the menu socket, over one connection (like bin/media-key),
+# only the values that changed.
+# Run by src/Service/VoiceWatch.luau during a call, menu collapsed, and stopped by it. Its streams are named
+# "pleamar-voice": VoiceWatch does not count them as a call.
+# Exit codes: 0 menu closed (socket absent or closed); 1 parec absent or stopped.
+import array
+import ctypes
+import math
+import os
+import select
+import signal
+import socket
+import subprocess
+import sys
+import time
+
+RATE = 4000                     # Hz: enough for the animation (sound cut above 2 kHz), half the computation of 8 kHz
+TICK = 0.033                    # s between two sends (30 per second, like the engine level)
+BLOCK = int(RATE * TICK)        # samples per measure
+LOW_CUT, HIGH_CUT = 300.0, 1200.0   # Hz: low under LOW_CUT, high above HIGH_CUT, mid between
+MID_Q = 0.5                     # width of the mid band-pass (2 octaves: LOW_CUT to HIGH_CUT)
+# Each band is measured against the noise floor of its stream (a mic may hiss at -14 dB with nobody
+# talking): this floor drops fast to lower levels (a silence between words), rises slowly, and is set
+# by the first WARMUP measures, while the filters settle.
+QUIET_DB = -60.0                # dB under the maximum: lowest floor (below is silence)
+WARMUP = 3                      # measures that set the floor and show nothing (~0.1 s)
+FLOOR_FALL_DB = 1.5             # dB the floor drops per measure at most (~14 dB over 0.3 s of silence)…
+FLOOR_RISE_DB = 0.07            # …and rises (~2 dB/s)
+MARGIN_DB = 6.0                 # dB above the floor before moving (fluctuating noise stays at 0)…
+RANGE_DB = 24.0                 # …then 1 that many dB higher
+STALE_S = 0.2                   # s without data from a stream: its bands count as 0
+STEP = 0.02                     # gap under which a value is not sent again
+NAME = "pleamar-voice"
+SOURCES = ("@DEFAULT_SOURCE@", "@DEFAULT_MONITOR@")
+FACTS = ("voiceLow", "voiceMid", "voiceHigh")
+PR_SET_PDEATHSIG = 1
+
+
+def die_with_parent():
+    # parec never outlives the script, even killed outright: it must not keep listening to the mic
+    try:
+        ctypes.CDLL(None).prctl(PR_SET_PDEATHSIG, signal.SIGKILL)
+    except (OSError, AttributeError):
+        pass
+
+
+def biquad(kind, cut):
+    """Coefficients of a second-order Butterworth filter (Audio EQ Cookbook, R. Bristow-Johnson)."""
+    w = 2.0 * math.pi * cut / RATE
+    cos, alpha = math.cos(w), math.sin(w) / math.sqrt(2.0)
+    if kind == "low":
+        b = ((1.0 - cos) / 2.0, 1.0 - cos, (1.0 - cos) / 2.0)
+    elif kind == "band":
+        alpha = math.sin(w) / (2.0 * MID_Q)
+        b = (alpha, 0.0, -alpha)
+    else:
+        b = ((1.0 + cos) / 2.0, -(1.0 + cos), (1.0 + cos) / 2.0)
+    a0 = 1.0 + alpha
+    return (b[0] / a0, b[1] / a0, b[2] / a0, -2.0 * cos / a0, (1.0 - alpha) / a0)
+
+
+# Three filters: low under LOW_CUT, mid between (band-pass centered on their geometric mean), high above
+# HIGH_CUT. Each band is filtered apart: mid is not deduced from the total energy.
+FILTERS = (biquad("low", LOW_CUT), biquad("band", math.sqrt(LOW_CUT * HIGH_CUT)), biquad("high", HIGH_CUT))
+
+
+class Bands:
+    """A stream, split into three bands; each filter keeps its state from one measure to the next."""
+
+    def __init__(self):
+        self.state = [[0.0, 0.0, 0.0, 0.0] for _ in FILTERS]
+        self.levels = (0.0, 0.0, 0.0)
+        self.floors = None      # floor of each band (dB), set by the first WARMUP measures
+        self.count = 0
+        self.at = 0.0
+        self.rest = b""
+
+    def feed(self, data, now):
+        data = self.rest + data
+        usable = len(data) - len(data) % (2 * BLOCK)
+        self.rest = data[usable:]
+        for start in range(0, usable, 2 * BLOCK):
+            samples = array.array("h", data[start:start + 2 * BLOCK])
+            if sys.byteorder != "little":
+                samples.byteswap()
+            self.levels = self.measure(samples)
+            self.at = now
+
+    def measure(self, samples):
+        scale = len(samples) * 32768.0 * 32768.0
+        bands = []
+        for (b0, b1, b2, a1, a2), st in zip(FILTERS, self.state):
+            x1, x2, y1, y2 = st
+            power = 0.0
+            for x in samples:
+                y = b0 * x + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2
+                x2, x1, y2, y1 = x1, x, y1, y
+                power += y * y
+            st[:] = [x1, x2, y1, y2]
+            bands.append(power / scale)
+        dbs = [max(10.0 * math.log10(e + 1e-12), QUIET_DB) for e in bands]
+        self.count += 1
+        if self.count <= WARMUP:
+            self.floors = dbs
+            return (0.0, 0.0, 0.0)
+        self.floors = [min(max(db, f - FLOOR_FALL_DB), f + FLOOR_RISE_DB) for db, f in zip(dbs, self.floors)]
+        return tuple(min(max((db - f - MARGIN_DB) / RANGE_DB, 0.0), 1.0) for db, f in zip(dbs, self.floors))
+
+
+def menu_socket():
+    # Socket folder: engine rule (PLEAMAR_SOCKETS, else $XDG_RUNTIME_DIR/pleamar),
+    # upstream/docs/10-luau-logic.md:214.
+    folder = os.environ.get("PLEAMAR_SOCKETS") or os.path.join(os.environ.get("XDG_RUNTIME_DIR", ""), "pleamar")
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.connect(os.path.join(folder, "menu.sock"))
+    return s
+
+
+def listen(source):
+    return subprocess.Popen(
+        ["parec", "--raw", "--format=s16le", "--rate=%d" % RATE, "--channels=1", "--latency-msec=%d" % (TICK * 1000),
+         "--client-name=" + NAME, "--stream-name=" + NAME, "--device=" + source],
+        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, preexec_fn=die_with_parent)
+
+
+def main():
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    try:
+        out = menu_socket()
+    except OSError:
+        return 0
+    try:
+        procs = [listen(s) for s in SOURCES]
+    except OSError:
+        print("voice-bands : parec absent", file=sys.stderr)
+        return 1
+    streams = {p.stdout.fileno(): Bands() for p in procs}
+    sent = [None, None, None]
+    tick = time.monotonic()
+    try:
+        while True:
+            ready, _, _ = select.select(list(streams), [], [], max(0.0, tick - time.monotonic()))
+            now = time.monotonic()
+            for fd in ready:
+                data = os.read(fd, 65536)
+                if not data:
+                    print("voice-bands : parec arrêté", file=sys.stderr)
+                    return 1
+                streams[fd].feed(data, now)
+            if now < tick:
+                continue
+            tick = max(tick + TICK, now)
+            shown = [0.0, 0.0, 0.0]
+            for b in streams.values():
+                if now - b.at <= STALE_S:
+                    shown = [max(a, v) for a, v in zip(shown, b.levels)]
+            lines = ""
+            for k, v in enumerate(shown):
+                if sent[k] is None or abs(v - sent[k]) >= STEP or (v == 0.0 and sent[k] != 0.0):
+                    sent[k] = v
+                    lines += "fact %s %.2f\n" % (FACTS[k], v)
+            if lines:
+                try:
+                    out.sendall(lines.encode())
+                except OSError:
+                    return 0
+    finally:
+        for p in procs:
+            p.kill()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

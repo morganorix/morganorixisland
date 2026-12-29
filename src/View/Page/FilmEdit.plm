@@ -1,0 +1,203 @@
+// Film editor (Controller/Capture.luau, film… events; Service/FilmEdit.luau): wide page, centered like the
+// image editor. The 1280 × 720 preview of the video with the toolbar on top, the crop frame, the filter
+// and music panels and the floating Save and Copy block; below, the play button and the strip with its two
+// handles and reading head.
+part PageFilmEdit {
+    // Film editor page: preview, settings and strip of the recorded video.
+    page filmEdit "Edit video" {
+        let FILM_X  = (PANEL_WIDTH - EDIT_WIDTH) / 2     // the wide page overflows the narrow panel, centered
+        let FILM_WIDTH  = EDIT_WIDTH - 2 * PAD           // preview: CaptureGeometry.PREVIEW_W…
+        let FILM_HEIGHT = 720                            // …and PREVIEW_H
+        let FILM_SHADE = rgb(0, 0, 0)                    // veil outside the crop
+        let FILM_INSET = SPACE_MEDIUM                         // from the preview to a floating plate, and inside it
+        let BAR_PLATE_HEIGHT = CTL_HEIGHT + 2 * FILM_INSET
+        //  Crop: the image shrinks so that the bars do not cover the corners.
+        let CORNER_RADIUS_HANDLE = 9
+        let CROP_CORNERS = 4
+        let THIRD_ALPHA = 35%
+        let THIRDS = 3
+        let filmFrameLeft = (FILM_WIDTH - filmFrameWidth) / 2
+        let filmFrameTop = (FILM_HEIGHT - filmFrameHeight) / 2
+        let frameCropLeft = filmFrameLeft + filmCropX
+        let frameCropTop = filmFrameTop + filmCropY
+        let isCropping = filmPanel == FILM_PANEL_CROP
+        //  Strip under the preview.
+        let STRIP_WIDTH = FILM_WIDTH - FILM_STRIP_X
+        let STRIP_HEIGHT = 50                            // head, preview, strip and their gaps: PAGE_MAX_HEIGHT
+        let GRIP_LINE_HEIGHT = 18
+        let EDGE_HEIGHT = 3                              // green edges of the kept part
+        let HEAD_WIDTH = 3
+        let startX = FILM_GRIP + filmStart * FILM_TRACK
+        let finishX = FILM_GRIP + filmFinish * FILM_TRACK
+        //  Panels.
+        let TRAY_WIDTH = filmFilterCards.count * (FILTER_CARD_WIDTH + SPACE_MEDIUM) - SPACE_MEDIUM + 2 * FILM_INSET
+        let TRAY_HEIGHT = FILTER_CARD_HEIGHT + FILTER_NAME_HEIGHT + 2 * FILM_INSET
+        let MOOD_WIDTH = 190
+        let MOODS_WIDTH = filmMoods.count * MOOD_WIDTH + 2 * FILM_INSET
+        let MOOD_ROWS = 5                                // title and four tunes
+        let MOODS_HEIGHT = MOOD_ROWS * OPT_HEIGHT + 3 * FILM_INSET + CTL_HEIGHT
+        //  Floating Size, Save and Copy block, bottom right.
+        let FILM_SIZE_WIDTH = 150
+        let BUTTONS_WIDTH = 2 * BUTTON_WIDTH + GAP
+        let SAVE_WIDTH = FILM_SIZE_WIDTH + GAP + BUTTONS_WIDTH + 2 * FILM_INSET
+        let isRendering = filmProgress >= 0
+        let TOOLBAR_INSET = 4 * FILM_INSET              // plate and toolbar padding, both sides
+        //  Zoom of the crop and reading head: menu.plm.
+        let panShare = (1 - filmZoom) / (1 - CROP_ZOOM)
+        let headX = FILM_GRIP + clamp(filmHead, filmStart, filmFinish) * FILM_TRACK
+        //  Strip still awaited: its light only runs where it is seen.
+        let isStripSeen = open and view == filmEdit
+        let isCardAwaited = isStripSeen and filmPanel == FILM_PANEL_FILTERS and (isFilmStripWaiting or isFilmStripThere)
+
+        column pg_film_edit { at: PAGE_X, PAGE_Y
+            group { move: FILM_X, 0
+                Page("EDIT VIDEO", navigateBack, w: FILM_WIDTH, isPinned: true) {
+                    actions { Body(filmSummary, tone: dim) }
+
+                    group { size: FILM_WIDTH, FILM_HEIGHT
+                        box { from: 0, 0; size: FILM_WIDTH, FILM_HEIGHT; corner: RADIUS_CARD; color: well }
+                        group {
+                            clip box { from: 0, 0; size: FILM_WIDTH, FILM_HEIGHT }
+                            group { pivot: FILM_WIDTH / 2, FILM_HEIGHT / 2; scale: filmZoom, filmZoom
+                                group { move: filmPanX * panShare, filmPanY * panShare
+                                    group { shader: film_filter, filmContrast, filmSaturation, filmBlue, filmRed
+                                        clip box { from: 0, 0; size: FILM_WIDTH, FILM_HEIGHT }
+                                        //  The video fills the box it is given: the frame, so that no ratio is stretched.
+                                        image film_video { at: filmFrameLeft, filmFrameTop; size: filmFrameWidth, filmFrameHeight }
+                                        //  Until it has its picture: a still in the very frame of the video.
+                                        group { show: isFilmVideoAwaited
+                                            clip box { from: filmFrameLeft, filmFrameTop; size: filmFrameWidth, filmFrameHeight }
+                                            group { show: filmStillCell < 0
+                                                image film_poster { at: filmFrameLeft, filmFrameTop; size: filmFrameWidth, filmFrameHeight }
+                                            }
+                                            group { show: filmStillCell >= 0
+                                                image film_strip { at: 0 - max(filmStillCell, 0) * FILM_WIDTH, 0; size: FILM_CELLS * FILM_WIDTH, FILM_HEIGHT }
+                                            }
+                                        }
+                                        //  During a gesture on the strip: the thumbnail under it.
+                                        group { show: filmScrub >= 0 and isFilmStripThere
+                                            image film_strip { at: 0 - max(filmScrub, 0) * FILM_WIDTH, 0; size: FILM_CELLS * FILM_WIDTH, FILM_HEIGHT }
+                                        }
+                                    }
+                                    box { from: 0, 0; size: FILM_WIDTH, frameCropTop; color: FILM_SHADE; opacity: ALPHA_SOFT }
+                                    box { from: 0, frameCropTop + filmCropHeight; size: FILM_WIDTH, FILM_HEIGHT - frameCropTop - filmCropHeight; color: FILM_SHADE; opacity: ALPHA_SOFT }
+                                    box { from: 0, frameCropTop; size: frameCropLeft, filmCropHeight; color: FILM_SHADE; opacity: ALPHA_SOFT }
+                                    box { from: frameCropLeft + filmCropWidth, frameCropTop; size: FILM_WIDTH - frameCropLeft - filmCropWidth, filmCropHeight; color: FILM_SHADE; opacity: ALPHA_SOFT }
+                                    group { show: isCropping
+                                        box { from: frameCropLeft, frameCropTop; size: filmCropWidth, filmCropHeight; stroke: 2; color: ink }
+                                        repeat i in 1..THIRDS {
+                                            box { from: frameCropLeft + filmCropWidth * i / THIRDS, frameCropTop; size: 1, filmCropHeight; color: ink; opacity: THIRD_ALPHA }
+                                            box { from: frameCropLeft, frameCropTop + filmCropHeight * i / THIRDS; size: filmCropWidth, 1; color: ink; opacity: THIRD_ALPHA }
+                                        }
+                                        repeat corner in 0..CROP_CORNERS {
+                                            // pleamar-lint: allow redrawn-shape -- handle of the crop, no link icon
+                                            ellipse { at: frameCropLeft + mod(corner, 2) * filmCropWidth, frameCropTop + floor(corner / 2) * filmCropHeight; radius: CORNER_RADIUS_HANDLE; color: green }
+                                        }
+                                    }
+                                }
+                                //  Drag: preview coordinates.
+                                zone box film_frame_hit { from: 0, 0; size: FILM_WIDTH, FILM_HEIGHT; cursor: if(isCropping, move, pointer); label: "Preview" }
+                            }
+                        }
+                        group { move: FILM_INSET, FILM_HEIGHT - FILM_INSET - BAR_PLATE_HEIGHT; show: isCropping
+                            Body("Inside the frame: move the frame  ·  Around: move the image", tone: dim, x: FILM_INSET, y: BAR_PLATE_HEIGHT / 2, ay: ALPHA_MID)
+                        }
+
+                        group { move: FILM_INSET, FILM_INSET
+                            FloatPlate(FILM_WIDTH - 2 * FILM_INSET, BAR_PLATE_HEIGHT)
+                            group { move: FILM_INSET, FILM_INSET
+                                Toolbar(w: FILM_WIDTH - TOOLBAR_INSET) {
+                                    row { gap: SPACE_SMALL
+                                        EditTool(Icons.crop, "REFRAME", filmPanel, FILM_PANEL_CROP, isCropping)
+                                        EditTool(Icons.palette, "FILTERS", filmPanel, FILM_PANEL_FILTERS, filmPanel == FILM_PANEL_FILTERS or filmFilter > 0)
+                                        EditTool(Icons.volume, "SOUND KEPT", filmSound, 0, false) { show: isFilmSound and not isFilmMuted }
+                                        EditTool(Icons.volumeOff, "SOUND CUT", filmSound, 0, false) { show: isFilmSound and isFilmMuted }
+                                        EditTool(Icons.volumeOff, "NO SOUND", filmSound, 0, false, isEnabled: false) { show: not isFilmSound }
+                                        EditTool(Icons.music, "MUSIC", filmPanel, FILM_PANEL_MUSIC, filmPanel == FILM_PANEL_MUSIC or filmMusic > 0)
+                                    }
+                                    after {
+                                        EditTool(Icons.undo, "RESET ALL", filmReset, 0, false)
+                                    }
+                                }
+                            }
+                        }
+                        group { move: FILM_INSET, 2 * FILM_INSET + BAR_PLATE_HEIGHT; show: filmPanel == FILM_PANEL_MUSIC
+                            FloatPlate(MOODS_WIDTH, MOODS_HEIGHT)
+                            row { at: FILM_INSET, FILM_INSET; gap: 0
+                                for m in filmMoods key m.title {
+                                    MoodColumn(m.title, filmMusic, filmMusic, MOOD_WIDTH, m.first, m.firstName, m.second,
+                                               m.secondName, m.third, m.thirdName, m.fourth, m.fourthName)
+                                }
+                            }
+                            group { move: FILM_INSET, MOOD_ROWS * OPT_HEIGHT + 2 * FILM_INSET
+                                EditTool(Icons.music, "MY FILE", filmMusicFile, 0, filmMusic == filmCustomTune)
+                                Body("Click a tune again to remove it", x: MOODS_WIDTH - 2 * FILM_INSET - FIELD_PAD, y: CTL_HEIGHT / 2, ax: 1, ay: ALPHA_MID)
+                            }
+                        }
+                        group { move: FILM_INSET, 2 * FILM_INSET + BAR_PLATE_HEIGHT; show: filmPanel == FILM_PANEL_FILTERS
+                            FloatPlate(TRAY_WIDTH, TRAY_HEIGHT)
+                            row { at: FILM_INSET, FILM_INSET; gap: SPACE_MEDIUM
+                                for f in filmFilterCards key f.n {
+                                    FilterCard(film_strip, f.name, filmFilter == f.n, filmFilter, f.n,
+                                               f.contrast, f.saturation, f.blue, f.red,
+                                               isShown: f.n < filmStripShown, isWaiting: isCardAwaited)
+                                }
+                            }
+                        }
+                        group { move: FILM_WIDTH - FILM_INSET - SAVE_WIDTH, FILM_HEIGHT - FILM_INSET - BAR_PLATE_HEIGHT
+                            //  The size list unfolds upwards: its plate grows above the bar.
+                            let grown = sizes.height - CTL_HEIGHT
+                            group { move: 0, 0 - grown; show: grown > 1
+                                FloatPlate(FILM_SIZE_WIDTH + 2 * FILM_INSET, grown)
+                            }
+                            FloatPlate(SAVE_WIDTH, BAR_PLATE_HEIGHT)
+                            column sizes { at: FILM_INSET, FILM_INSET + CTL_HEIGHT; anchor: left bottom
+                                Select(filmSizeName, isFilmSizeOpen, filmSizeMenu, filmSizeChoices.count, w: FILM_SIZE_WIDTH) {
+                                    for c in filmSizeChoices key c.rank {
+                                        SelectItem(c.name, filmSize == c.rank, filmSize, c.rank, w: FILM_SIZE_WIDTH)
+                                    }
+                                }
+                            }
+                            group { move: FILM_INSET + FILM_SIZE_WIDTH + GAP, FILM_INSET
+                                row { gap: GAP; show: not isRendering
+                                    Button("SAVE", filmSave, tone: green, fg: background, mark: captureSaveMark)
+                                    Button("COPY", filmCopy, mark: captureCopyMark)
+                                }
+                                //  Render running: its progress and Stop in place of Save and Copy.
+                                group { show: isRendering
+                                    Body("Rendering… {filmProgress} %", tone: ink, x: BUTTON_WIDTH / 2, y: CTL_HEIGHT / 2, ax: ALPHA_MID, ay: ALPHA_MID)
+                                    group { move: BUTTON_WIDTH + GAP, 0
+                                        Button("STOP", filmStop)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    group { size: FILM_WIDTH, STRIP_HEIGHT
+                        IconButton(Icons.play, filmPlay, w: FILM_STRIP_X - SPACE_LARGE, h: STRIP_HEIGHT) { show: not isFilmPlaying }
+                        IconButton(Icons.pause, filmPlay, w: FILM_STRIP_X - SPACE_LARGE, h: STRIP_HEIGHT) { show: isFilmPlaying }
+                        group { move: FILM_STRIP_X, 0
+                            group {
+                                clip box { from: FILM_GRIP, 0; size: FILM_TRACK, STRIP_HEIGHT; corner: RADIUS_CTL }
+                                group { move: FILM_GRIP, 0
+                                    FilmStrip(film_strip, isFilmStripThere, isStripSeen and isFilmStripWaiting, FILM_TRACK, STRIP_HEIGHT)
+                                }
+                            }
+                            box { from: FILM_GRIP, 0; size: startX - FILM_GRIP, STRIP_HEIGHT; color: background; opacity: ALPHA_REST }
+                            box { from: finishX, 0; size: STRIP_WIDTH - FILM_GRIP - finishX, STRIP_HEIGHT; color: background; opacity: ALPHA_REST }
+                            box { from: startX, 0; size: finishX - startX, EDGE_HEIGHT; color: green }
+                            box { from: startX, STRIP_HEIGHT - EDGE_HEIGHT; size: finishX - startX, EDGE_HEIGHT; color: green }
+                            box { from: startX - FILM_GRIP, 0; size: FILM_GRIP, STRIP_HEIGHT; corner: RADIUS_CTL; color: green }
+                            box { from: finishX, 0; size: FILM_GRIP, STRIP_HEIGHT; corner: RADIUS_CTL; color: green }
+                            box { from: startX - FILM_GRIP / 2 - 1, (STRIP_HEIGHT - GRIP_LINE_HEIGHT) / 2; size: 2, GRIP_LINE_HEIGHT; corner: 1; color: background }
+                            box { from: finishX + FILM_GRIP / 2 - 1, (STRIP_HEIGHT - GRIP_LINE_HEIGHT) / 2; size: 2, GRIP_LINE_HEIGHT; corner: 1; color: background }
+                            box { from: headX - HEAD_WIDTH / 2, EDGE_HEIGHT; size: HEAD_WIDTH, STRIP_HEIGHT - 2 * EDGE_HEIGHT; corner: 1; color: ink }
+                            zone box film_strip_hit { from: 0, 0; size: STRIP_WIDTH, STRIP_HEIGHT; cursor: grab; label: "Timeline" }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

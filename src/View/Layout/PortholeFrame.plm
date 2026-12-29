@@ -1,0 +1,50 @@
+// What the porthole shows (state and shape: Porthole.plm), drawn over the pill, under the dots.
+
+part PortholeFrame {
+    //  Everything follows the state: nothing stays on screen if the scene is read again meanwhile.
+    prop portholeGrown = 0 ~gum          // the number blooms with the height…
+    follow portholeGrown = if(isPortholeDown, 1, 0)
+    prop portholeGrownBack = 0 ~settle   // …and leaves without bounce
+    follow portholeGrownBack = if(isPortholeDown, 1, 0)
+    prop portholeErased = 0 ~quick       // quicker than portholeGrownBack: decides on the way out
+    follow portholeErased = if(isPortholeDown, 1, 0)
+    let portholeVeil = clamp(min(portholeGrownBack, portholeErased), 0, 1)      // opacity: erased before the pill is folded
+    let portholeNumberGrown = if(isPortholeDown, portholeGrown, max(0, min(portholeGrown, portholeGrownBack)))
+    //  The three planes, each on its own spring: the wallpaper settles, the number bounces a little, the caption trails.
+    prop portholePhotoPlace = 1 ~settle
+    follow portholePhotoPlace = lastWorkspace
+    prop portholeNumberPlace = 1 ~pop    // pleamar-lint: allow bounce-return -- slides from one workspace to another
+    follow portholeNumberPlace = lastWorkspace
+    prop portholeCaptionPlace = 1 ~stretchBrisk
+    follow portholeCaptionPlace = lastWorkspace
+    let NUMBER_STRETCH = 0.018           // stretch of the number, share of its speed…
+    let NUMBER_STRETCH_MAX = 0.14        // …at most
+    let NUMBER_FROM = 0.72               // its size before it blooms
+    let portholeFrameX = pillX + PORTHOLE_MARGIN
+    let portholeFrameWidth = pillWidth - 2 * PORTHOLE_MARGIN
+    let portholeFrameHeight = max(pillHeight - barHeight - PORTHOLE_MARGIN, 0)
+    let portholeBellyWidth = max(RADIUS_CTL, bellyWidth - PORTHOLE_MARGIN)
+    let portholeBellyHeight = max(RADIUS_CTL, bellyHeight - BELLY_FRAME)
+    //  A tiny copy keeps the wallpaper loaded: the first porthole does not wait for it.
+    image portholePhoto { at: CENTER_X, BAR_Y; size: 1, 1; opacity: PORTHOLE_PRELOAD; show: hasPortholePhoto }
+    group {
+        show: portholeVeil > ALPHA_EPS and portholeFrameHeight > 0
+        opacity: portholeVeil
+        Squash(pillSpeed, CENTER_X, BAR_Y) {
+            BellyClip(portholeFrameX, barHeight, portholeFrameWidth, portholeFrameHeight, portholeBellyWidth, portholeBellyHeight) {
+                PortholePhoto(portholePhoto, hasPortholePhoto, portholeFrameX, barHeight, portholeFrameWidth, portholeFrameHeight,
+                              portholeBellyWidth, portholeBellyHeight, portholePhotoPlace)
+                group {
+                    move: portholeFrameX, barHeight
+                    for view in portholeViews {
+                        WorkspaceSign(view.id, view.caption, portholeFrameWidth, portholeNumberPlace, portholeCaptionPlace,
+                                      clamp(abs(vel(portholeNumberPlace)) * NUMBER_STRETCH, 0, NUMBER_STRETCH_MAX),
+                                      mix(NUMBER_FROM, 1, portholeNumberGrown))
+                    }
+                }
+                PortholeEdge(portholeFrameX, barHeight, portholeFrameWidth, portholeFrameHeight,
+                             portholeBellyWidth, portholeBellyHeight, PORTHOLE_RIM_WIDTH, ink, PORTHOLE_RIM)
+            }
+        }
+    }
+}

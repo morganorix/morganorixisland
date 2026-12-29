@@ -1,0 +1,149 @@
+// Type: the text "classes". All interface text goes through a role from here;
+// changing a role changes that text everywhere. Only file where `text … {` and `family:` are written.
+//
+// Placement: (x, y) is the anchor point, (ax, ay) its place in the text: 0 start, ALPHA_MID middle,
+// ALPHA_END end (`ax: ALPHA_END, ay: ALPHA_MID` = "right center"). In a row/column, give nothing.
+// `w` > 0: max width (cut with …), 0: the width of the text. `fade`: opacity 0..1.
+// Text parameters prefixed `type` (`typeText`, `typeFamily`) (reserved, lint): the engine resolves the content of a `text <param>` received
+// from a constant (Icons.x) by first looking for that name among the callers' texts; a plain name
+// (`value`, `icon`) would take the one of the surrounding row there.
+
+import "Tokens.plm"
+
+library Type {
+    let ALPHA_START = 0
+    let ALPHA_MID   = 0.5
+    let ALPHA_END   = 1
+    let GLYPH_SHADE_Y = 1           // shadow of an icon (`shade`): offset downward…
+    let GLYPH_SHADE_BLUR = 4        // …and blur
+
+    //  Primitive: a measured text, placed by its anchor. Exclusive variants (only one is rendered):
+    //  a forced width measures that width, not the text; a text anchored in the middle
+    //  (`ax: ALPHA_MID`) also centers its lines (`align:` only accepts a keyword).
+    component Txt(typeText: text, sz: number, wt: number = WEIGHT_REGULAR, tone: color = ink,
+                  x: number = 0, y: number = 0, ax: number = 0, ay: number = 0,
+                  w: number = 0, lines: number = 1, fade: number = 1, typeFamily: text = Theme.font) {
+        measure free
+        measure fit
+        measure cfree
+        measure cfit
+        let capped = w > 0
+        let mid = ax == ALPHA_MID
+        let textWidth = if(mid, if(capped, cfit.width, cfree.width), if(capped, fit.width, free.width))
+        let textHeight = if(mid, if(capped, cfit.height, cfree.height), if(capped, fit.height, free.height))
+        size: textWidth, textHeight
+        text typeText { at: x - textWidth * ax, y - textHeight * ay; anchor: left top; size: sz; weight: wt; color: tone; family: typeFamily; lines: lines; opacity: fade; measure: free; show: not capped and not mid }
+        text typeText { at: x - min(textWidth, free.width) * ax, y - textHeight * ay; anchor: left top; size: sz; weight: wt; color: tone; family: typeFamily; lines: lines; opacity: fade; measure: fit; width: w; show: capped and not mid }
+        text typeText { at: x - textWidth * ax, y - textHeight * ay; anchor: left top; align: center; size: sz; weight: wt; color: tone; family: typeFamily; lines: lines; opacity: fade; measure: cfree; show: not capped and mid }
+        text typeText { at: x - textWidth * ax, y - textHeight * ay; anchor: left top; align: center; size: sz; weight: wt; color: tone; family: typeFamily; lines: lines; opacity: fade; measure: cfit; width: w; show: capped and mid }
+    }
+    //  Lock screen text (LockHour, LockDate): centred on `x`, baseline at `base`, soft shadow under the
+    //  letters; `screenScale`: scale of the screen. Apart from Txt: the shadow would cost every text of the menu.
+    component Engraved(typeText: text, sz: number, wt: number, x: number, base: number, screenScale: number,
+                       fade: number = 1) {
+        measure g
+        size: g.width, g.height
+        text typeText { at: x, base - sz * screenScale * LOCK_ASCENT; anchor: center top; size: max(1, sz * screenScale); weight: wt; color: ink; family: Theme.font
+                        opacity: LOCK_INK_ALPHA * fade; measure: g; shadow: 0, 0, LOCK_SHADE_BLUR * screenScale, LOCK_SHADE_ALPHA }
+    }
+
+    //  Short lock screen text (a countdown character, the name of a button), centred on (`x`, `y`);
+    //  `sz` in pixels, `fade`: opacity 0..1.
+    component LockText(typeText: text, sz: number, x: number, y: number, fade: number) {
+        measure g
+        size: g.width, g.height
+        text typeText { at: x, y; anchor: center; size: max(1, sz); weight: WEIGHT_SEMIBOLD; color: ink; family: Theme.font; opacity: fade; measure: g }
+    }
+
+    //  Uppercase roles (Heading, Label): the text is written in uppercase at the source, translation
+    //  included ("SETTINGS" = "PARAMÈTRES"). No `{upper(typeText)}`: the engine applies it to the
+    //  raw literal, before translation. Checked by pleamar-lint ("Capitales").
+    component Caps(typeText: text, sz: number, wt: number = WEIGHT_REGULAR, tone: color = ink,
+                   x: number = 0, y: number = 0, ax: number = 0, ay: number = 0,
+                   w: number = 0, fade: number = 1) {
+        measure free
+        measure fit
+        let capped = w > 0
+        let textWidth = if(capped, fit.width, free.width)
+        let textHeight = if(capped, fit.height, free.height)
+        size: textWidth, textHeight
+        text typeText { at: x - textWidth * ax, y - textHeight * ay; anchor: left top; size: sz; weight: wt; color: tone; family: Theme.font; opacity: fade; measure: free; show: not capped }
+        text typeText { at: x - textWidth * ax, y - textHeight * ay; anchor: left top; size: sz; weight: wt; color: tone; family: Theme.font; opacity: fade; measure: fit; width: w; show: capped }
+    }
+
+    //  Running text over several lines (details, notes): airy line height, read at load.
+    component Prose(typeText: text, tone: color = ink, x: number = 0, y: number = 0, w: number = 0, lines: number = 0) {
+        measure free
+        measure fit
+        let capped = w > 0
+        size: if(capped, fit.width, free.width), if(capped, fit.height, free.height)
+        text typeText { at: x, y; anchor: left top; size: fontSizeMedium; color: tone; family: Theme.font; line_height: LINE_HEIGHT_PROSE; lines: lines; measure: free; show: not capped }
+        text typeText { at: x, y; anchor: left top; size: fontSizeMedium; color: tone; family: Theme.font; line_height: LINE_HEIGHT_PROSE; lines: lines; measure: fit; width: w; show: capped }
+    }
+
+    //  Roles. Defaults = the class; `tone`/`wt` = one-off variant (state, accent).
+    //  Page title (uppercase).
+    component Heading(typeText: text, tone: color = ink, wt: number = WEIGHT_BOLD, x: number = 0, y: number = 0, ax: number = 0, ay: number = 0, w: number = 0, fade: number = 1) {
+        Caps(typeText, fontSizeExtraLarge, wt: wt, tone: tone, x: x, y: y, ax: ax, ay: ay, w: w, fade: fade)
+    }
+    //  Hour of the lock screen.
+    component LockHour(typeText: text, x: number, base: number, screenScale: number) {
+        Engraved(typeText, LOCK_HOUR_SIZE, WEIGHT_LIGHT, x, base, screenScale)
+    }
+    //  Date of the lock screen.
+    component LockDate(typeText: text, x: number, base: number, screenScale: number, fade: number = 1) {
+        Engraved(typeText, LOCK_DATE_SIZE, WEIGHT_SEMIBOLD, x, base, screenScale, fade: fade)
+    }
+    //  Big number placed on a picture (the workspace porthole): centred on `x`, baseline at `base`.
+    component Numeral(typeText: text, x: number, base: number, fade: number = 1) {
+        Engraved(typeText, NUMERAL_SIZE, WEIGHT_LIGHT, x, base, 1, fade: fade)
+    }
+    //  Big title: the track of the large player.
+    component Headline(typeText: text, tone: color = ink, wt: number = WEIGHT_SEMIBOLD, x: number = 0, y: number = 0, ax: number = 0, ay: number = 0, w: number = 0, fade: number = 1) {
+        Txt(typeText, fontSizeXxl, wt: wt, tone: tone, x: x, y: y, ax: ax, ay: ay, w: w, fade: fade)
+    }
+    //  Title of a row, of a card.
+    component Title(typeText: text, tone: color = ink, wt: number = WEIGHT_MEDIUM, x: number = 0, y: number = 0, ax: number = 0, ay: number = 0, w: number = 0, fade: number = 1) {
+        Txt(typeText, fontSizeLarge, wt: wt, tone: tone, x: x, y: y, ax: ax, ay: ay, w: w, fade: fade)
+    }
+    //  Section title, discreet.
+    component Lead(typeText: text, tone: color = dim, wt: number = WEIGHT_REGULAR, x: number = 0, y: number = 0, ax: number = 0, ay: number = 0, w: number = 0, fade: number = 1) {
+        Txt(typeText, fontSizeLarge, wt: wt, tone: tone, x: x, y: y, ax: ax, ay: ay, w: w, fade: fade)
+    }
+    //  Body: label, value (tone: ink), hint. `typeFamily`: another font (preview of a font).
+    component Body(typeText: text, tone: color = dim, wt: number = WEIGHT_REGULAR, x: number = 0, y: number = 0, ax: number = 0, ay: number = 0, w: number = 0, fade: number = 1, typeFamily: text = Theme.font) {
+        Txt(typeText, fontSizeMedium, wt: wt, tone: tone, x: x, y: y, ax: ax, ay: ay, w: w, fade: fade, typeFamily: typeFamily)
+    }
+    //  Meta: subtitle, "il y a".
+    component Meta(typeText: text, tone: color = dim, wt: number = WEIGHT_REGULAR, x: number = 0, y: number = 0, ax: number = 0, ay: number = 0, w: number = 0, lines: number = 1, fade: number = 1) {
+        Txt(typeText, fontSizeSmall, wt: wt, tone: tone, x: x, y: y, ax: ax, ay: ay, w: w, lines: lines, fade: fade)
+    }
+    //  Small: date, legend.
+    component Small(typeText: text, tone: color = dim, wt: number = WEIGHT_REGULAR, x: number = 0, y: number = 0, ax: number = 0, ay: number = 0, w: number = 0, lines: number = 1, fade: number = 1) {
+        Txt(typeText, fontSizeExtraSmall, wt: wt, tone: tone, x: x, y: y, ax: ax, ay: ay, w: w, lines: lines, fade: fade)
+    }
+    //  Button label (uppercase).
+    component Label(typeText: text, tone: color = ink, x: number = 0, y: number = 0, ax: number = 0, ay: number = 0, fade: number = 1) {
+        Caps(typeText, fontSizeSmall, wt: WEIGHT_SEMIBOLD, tone: tone, x: x, y: y, ax: ax, ay: ay, fade: fade)
+    }
+    //  Tag: chip, badge, confirmation.
+    component Tag(typeText: text, tone: color = ink, x: number = 0, y: number = 0, ax: number = 0, ay: number = 0, fade: number = 1) {
+        Txt(typeText, fontSizeExtraSmall, wt: WEIGHT_BOLD, tone: tone, x: x, y: y, ax: ax, ay: ay, fade: fade)
+    }
+    //  Icon (Propo font: centered on its drawing, `ax: ALPHA_MID, ay: ALPHA_MID`). `sz`: ICON_SMALL / ICON_MEDIUM / ICON_LARGE.
+    //  `typeFamily: Theme.mono` for a Mono glyph placed in a text (bell of the bar).
+    //  Its own `text` (not Txt): an icon chosen by `pick(…)`/`if(…)` only passes one level.
+    component Glyph(typeIcon: text, sz: number = ICON_MEDIUM, tone: color = dim, x: number = 0, y: number = 0, ax: number = 0, ay: number = 0, fade: number = 1, typeFamily: text = Theme.iconFont) {
+        measure g
+        size: g.width, g.height
+        text typeIcon { at: x - g.width * ax, y - g.height * ay; anchor: left top; size: sz; color: tone; family: typeFamily; opacity: fade; measure: g }
+    }
+    //  Icon placed on an image (cover art): Glyph with a soft shadow under it (`shade`, 0..1) to read it.
+    //  Apart rather than a parameter of Glyph: the shadow would cost ~600 instructions to every icon.
+    component ShadedGlyph(typeIcon: text, sz: number = ICON_MEDIUM, tone: color = dim, x: number = 0, y: number = 0, ax: number = 0, ay: number = 0, shade: number = 1) {
+        measure g
+        size: g.width, g.height
+        text typeIcon { at: x - g.width * ax, y - g.height * ay; anchor: left top; size: sz; color: tone; family: Theme.iconFont; measure: g
+                       shadow: 0, GLYPH_SHADE_Y, GLYPH_SHADE_BLUR, shade }
+    }
+}

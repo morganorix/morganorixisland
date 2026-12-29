@@ -1,0 +1,15 @@
+#!/bin/sh
+# Writes the path of the pleamar program; the only script that knows where to look for it.
+# Order: PLEAMAR (given as is, unchecked), then PATH, then ~/.local/bin/pleamar; else exit 1.
+set -u
+
+if [ -n "${PLEAMAR:-}" ]; then
+    printf '%s\n' "$PLEAMAR"
+elif found=$(command -v pleamar); then
+    printf '%s\n' "$found"
+elif [ -x "${HOME:-}/.local/bin/pleamar" ]; then
+    printf '%s\n' "$HOME/.local/bin/pleamar"
+else
+    echo "engine: pleamar not found (set PLEAMAR or put pleamar in PATH)" >&2
+    exit 1
+fi

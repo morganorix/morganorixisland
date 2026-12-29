@@ -1,0 +1,22 @@
+# matugen configuration of the menu: its colors only, used by bin/theme (matugen -c).
+# input_path is relative to this file. bin/theme replaces output_path when XDG_DATA_HOME is set.
+[config]
+swatch_fallback = true
+
+# Fixed hues of the menu, harmonized with the wallpaper.
+[config.custom_colors]
+amber = { color = "#d9b45a", blend = true }
+warm = { color = "#e8935a", blend = true }
+cool = { color = "#9cc2e0", blend = true }
+sunlit = { color = "#f2d58a", blend = true }
+volt = { color = "#f5d90a", blend = true }
+art_base = { color = "#6b6a55", blend = true }
+art_red = { color = "#c85550", blend = true }
+art_blue = { color = "#5d8db0", blend = true }
+art_amber = { color = "#d9a050", blend = true }
+art_navy = { color = "#2e3a66", blend = true }
+art_plum = { color = "#4a2f4f", blend = true }
+
+[templates.menu]
+input_path = "menu.json"
+output_path = "~/.local/share/pleamar/menu/palette.json"

@@ -1,0 +1,80 @@
+// Parts of the film editor page (Page/FilmEdit.plm): its filter card and its music column.
+
+import "../Theme/Tokens.plm"
+import "../Theme/Type.plm"
+import "../Theme/Motion.plm"
+import "../Component/Controls.plm"
+import "../Component/Waiting.plm"
+
+library FilmUi {
+    let FILTER_CARD_WIDTH = 150      // a card: 16:9 thumbnail…
+    let FILTER_CARD_HEIGHT = 84
+    let FILTER_NAME_HEIGHT = 22      // … and its name below
+    let FILM_CELLS = 12              // thumbnails of the strip (FilmEdit.CELLS)
+    let FILM_CELL_GAP = 2            // between two awaited thumbnails
+
+    //  The strip (`w` × `h`): as many grey cells as thumbnails, lit while `isWaiting`, under `strip`, which
+    //  fades in once `isThere`.
+    component FilmStrip(strip: image, isThere: bool, isWaiting: bool, w: number, h: number) {
+        size: w, h
+        WaitBar(w, h, true, isLit: isWaiting, corner: 0)
+        repeat cell in 1..FILM_CELLS {
+            box { from: cell * w / FILM_CELLS - FILM_CELL_GAP / 2, 0; size: FILM_CELL_GAP, h; color: background }
+        }
+        Arrival(isThere) {
+            image strip { at: 0, 0; size: w, h; fit: cover }
+        }
+    }
+
+    //  Filter card (the scene declares the shader `film_filter`): the first thumbnail of `strip` seen through the filter, `name` below. `isOn`: green frame
+    //  and name. Emits pick(arg). Grey until `isShown`, lit meanwhile if `isWaiting`; the thumbnail then fades in
+    //  and the card bubbles once.
+    component FilterCard(strip: image, name: text, isOn: bool, pick: event, arg: number,
+                         contrast: number, saturation: number, blue: number, red: number,
+                         isShown: bool = true, isWaiting: bool = false) {
+        let height = FILTER_CARD_HEIGHT + FILTER_NAME_HEIGHT
+        prop pop = 0 ~gum
+        on change isShown while isShown { impulse pop POP_ROW_KICK }
+        size: FILTER_CARD_WIDTH, height
+        Pop(pop, FILTER_CARD_WIDTH / 2, FILTER_CARD_HEIGHT / 2) {
+            WaitThumb(FILTER_CARD_WIDTH, FILTER_CARD_HEIGHT, WAIT_TONE, WAIT_LIT_TONE, corner: RADIUS_CTL)
+            group { show: isWaiting and not isShown
+                WaitLight(FILTER_CARD_WIDTH, FILTER_CARD_HEIGHT, min(WAIT_LIGHT, FILTER_CARD_WIDTH), isWaiting and not isShown) {
+                    leading { WaitThumb(FILTER_CARD_WIDTH, FILTER_CARD_HEIGHT, WAIT_LIT_TONE, WAIT_LIT_SIGN, corner: RADIUS_CTL) }
+                    trailing { WaitThumb(FILTER_CARD_WIDTH, FILTER_CARD_HEIGHT, WAIT_LIT_TONE, WAIT_LIT_SIGN, corner: RADIUS_CTL) }
+                }
+            }
+            Arrival(isShown) {
+                group {
+                    clip box { from: 0, 0; size: FILTER_CARD_WIDTH, FILTER_CARD_HEIGHT; corner: RADIUS_CTL }
+                    group { shader: film_filter, contrast, saturation, blue, red
+                        image strip { at: 0, 0; size: FILM_CELLS * FILTER_CARD_WIDTH, FILTER_CARD_HEIGHT }
+                    }
+                }
+            }
+            box { from: 0, 0; size: FILTER_CARD_WIDTH, FILTER_CARD_HEIGHT; corner: RADIUS_CTL; stroke: 2; color: green; show: isOn }
+            box { from: 0, 0; size: FILTER_CARD_WIDTH, FILTER_CARD_HEIGHT; corner: RADIUS_CTL; color: hover; opacity: hit.hover * ALPHA_GHOST }
+        }
+        Body(name, tone: if(isOn, green, ink), x: FILTER_CARD_WIDTH / 2, y: FILTER_CARD_HEIGHT + FILTER_NAME_HEIGHT / 2,
+             ax: ALPHA_MID, ay: ALPHA_MID)
+        zone box hit { from: 0, 0; size: FILTER_CARD_WIDTH, height; cursor: pointer; label: name }
+        on enter hit { impulse pop POP_KICK }
+        on press hit { emit pick(arg) }
+    }
+
+    //  Column of the music panel: the mood, then its four tunes. `picked`: rank of the music of the film (check
+    //  mark); a click emits pick(rank).
+    component MoodColumn(title: text, picked: number, pick: event, w: number, first: number, firstName: text,
+                         second: number, secondName: text, third: number, thirdName: text, fourth: number,
+                         fourthName: text) {
+        column { gap: 0
+            group { size: w, OPT_HEIGHT
+                Title(title, x: FIELD_PAD, y: OPT_HEIGHT / 2, ay: ALPHA_MID)
+            }
+            SelectItem(firstName, picked == first, pick, first, w: w)
+            SelectItem(secondName, picked == second, pick, second, w: w)
+            SelectItem(thirdName, picked == third, pick, third, w: w)
+            SelectItem(fourthName, picked == fourth, pick, fourth, w: w)
+        }
+    }
+}

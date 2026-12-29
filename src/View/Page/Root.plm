@@ -1,0 +1,112 @@
+part PageRoot {
+    // Home page of the menu: favorites, tiles, player and the entries to the other pages.
+    page root "Menu" {
+        //  Battery row, under a rule: as much air under the rule as under the row (PAD of the panel).
+        let BAT_Y = SPACE_SMALL + 1 + PAD + SESS_BUTTON / 2
+        let BAT_HEIGHT = BAT_Y + SESS_BUTTON / 2
+        let SESS_END = PAGE_WIDTH - ICON_X + SESS_BUTTON / 2   // right edge: ⏻ centered on the column of ›
+        let BAT_LABEL_WIDTH = 48                            // room for "100 %" in the battery button
+        let BAT_X = ICON_X - SESS_BUTTON / 2
+        let CAP_X = BAT_X + SESS_BUTTON + BAT_LABEL_WIDTH + SPACE_SMALL
+        let playerShown = isPlayerPresent or playerAlive > 0.5
+        let recShown = filming or recAlive > 0.5
+        let shotShown = shotTile or shotAlive > 0.5
+        //  Favorites grid: one row per used row, both during a drag (the 2nd closes after the drop).
+        let favLines = if(isFavDrag, FAV_TILE_ROWS, favRows)
+        let FAV_MAX = FAV_TILE_COLS * FAV_TILE_ROWS
+        prop favGridHeight = 0 ~settle
+        follow favGridHeight = max(favLines * FAV_TILE_HEIGHT + (favLines - 1) * GAP, 0)
+        column pg_root { at: PAGE_X, PAGE_Y
+            Page("MENU", navigateBack, hasHead: false) {
+                //  Film running: ● REC tile at the very top (duration, ■ "ARRÊTER"), same bloom as the player.
+                column { gap: if(recShown, GAP * clamp(rec_row.height / HOME_TILE_HEIGHT, 0, 1), 0)
+                column rec_row { show: recShown
+                    Vanish(filming, PAGE_WIDTH, HOME_TILE_HEIGHT, card, corner: RADIUS_CARD, uid: captureIdentifier, isFresh: true) {
+                        whole {
+                            RecordingTile(captureTime, captureLive, if(capture_sound, vu.level, 0), recBeat,
+                                          captureRec == 1, captureStop)
+                        }
+                    }
+                }
+                //  Current player: blooms at each opening and when a player arrives, disappears
+                //  when there is none left (Motion.Vanish); the gap follows the real place of the card.
+                column { gap: if(playerShown, GAP * clamp(player_row.height / PLAYER_HEIGHT, 0, 1), 0)
+                column player_row { show: playerShown
+                    Vanish(isPlayerPresent, PAGE_WIDTH, PLAYER_HEIGHT, card, corner: RADIUS_CARD, uid: playerIdentifier, isFresh: true) {
+                        whole {
+                            PlayerCard(playerTitle, playerSub, player_cover, hasPlayerArt, isPlayerPlaying,
+                                       playerElapsed, player.length, isPlayerDragging, playerDragValue, player.can_seek,
+                                       canPlayerPrevious, canPlayerNext,
+                                       playerToggle, playerPrevious, playerNext, playerGrab, playerDrag, playerSeek, toPlayerDeck,
+                                       isAwake: open, isLocked: playerLocked) {
+                                for p in playerList { ChipButton(p.name, playerChoose, tone: if(p.on, green, dim), arg: p.index) }
+                            }
+                        }
+                    }
+                }
+                //  Waiting capture (image, video or retouch left): its tile, under the player.
+                column { gap: if(shotShown, GAP * clamp(shot_row.height / HOME_TILE_HEIGHT, 0, 1), 0)
+                column shot_row { show: shotShown
+                    Vanish(shotTile, PAGE_WIDTH, HOME_TILE_HEIGHT, card, corner: RADIUS_CARD, uid: captureTileIdentifier, isFresh: true) {
+                        whole {
+                            ShotTile(capture_thumb, isCaptureVideo, isCaptureEditing, isCaptureMontage, isCaptureSaved,
+                                     filmProgress, captureDetail, captureTime, captureSave, captureCopy, captureEdit,
+                                     filmStop, captureSavedOpen, captureSavedCopy, captureClose, save_mark: captureSaveMark,
+                                     copy_mark: captureCopyMark, saved_mark: captureSavedMark)
+                        }
+                    }
+                }
+                Row(Icons.bell, "Notifications", "{notificationsSummary}", toNotifications, navigateTo, navPoint, isSelected: view == root and nav == 0, rank: 0)
+                }
+                }
+                }
+                Row(Icons.cog, "Settings", "network, sound, energy, personalization", settingsOpen, navigateTo, navPoint, isSelected: view == root and nav == 1, rank: 1)
+                Row(Icons.apps, "Applications", "", toApps, navigateTo, navPoint, isSelected: view == root and nav == 2, rank: 2)
+                Section("Favorites") { show: favCount > 0 }
+                group {
+                    size: PAGE_WIDTH, favGridHeight
+                    show: favCount > 0
+                    //  During a drag only: the dashed slots, the aimed one more marked.
+                    Reveal(isFavDrag) {
+                        repeat c in 0..FAV_MAX {
+                            group { move: mod(c, FAV_TILE_COLS) * (FAV_TILE_WIDTH + GAP), floor(c / FAV_TILE_COLS) * (FAV_TILE_HEIGHT + GAP)
+                                DashedFrame(FAV_TILE_WIDTH, FAV_TILE_HEIGHT, lit: if(favAim == c, 1, 0))
+                            }
+                        }
+                    }
+                    //  Each favorite in its slot (it slides there when it changes); removed, it shrinks in place.
+                    for a in appFavorites key a.n {
+                        prop favX = 0 ~settle
+                        prop favY = 0 ~settle
+                        follow favX = mod(a.slot, FAV_TILE_COLS) * (FAV_TILE_WIDTH + GAP)
+                        follow favY = floor(a.slot / FAV_TILE_COLS) * (FAV_TILE_HEIGHT + GAP)
+                        group {
+                            move: favX, favY
+                            z: if(isFavDrag and favDragCount == a.n, 1, 0)
+                            Vanish(not a.isLeaving, FAV_TILE_WIDTH, FAV_TILE_HEIGHT, card, corner: RADIUS_CARD) {
+                                whole { AppTile(a, appLaunch, appStar, appFavGrab, appFavAim, appFavDrop, navigateTo, navPoint,
+                                                isSelected: view == root and nav == NAV_ROOT + a.slot, rank: NAV_ROOT + a.slot,
+                                                isBusy: isFavDrag and favDragCount != a.n) }
+                            }
+                        }
+                    }
+                }
+                group {
+                    size: PAGE_WIDTH, BAT_HEIGHT
+                    box { from: 0, SPACE_SMALL; size: PAGE_WIDTH, 1; color: line }
+                    //  Battery: button to its page (icon centered on the icon column, like ⏻ on the right).
+                    //  Plugged in = even without charging (limit reached).
+                    group { move: BAT_X, BAT_Y - SESS_BUTTON / 2; show: bat.present
+                        BatteryButton(bat.percent, isBatteryPlugged or bat.charging, toBattery, w: SESS_BUTTON, lw: BAT_LABEL_WIDTH)
+                    }
+                    group { move: if(bat.present, CAP_X, BAT_X), BAT_Y - SESS_BUTTON / 2
+                        ActIcon(Icons.camera, toCapture, w: SESS_BUTTON, glyph: ICON_LARGE, isDot: true)
+                    }
+                    group { move: SESS_END - SESS_WIDTH, BAT_Y - SESS_BUTTON / 2
+                        SessionRow(sessionAct, isShut: not open)
+                    }
+                }
+            }
+        }
+    }
+}

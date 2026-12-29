@@ -1,0 +1,130 @@
+// Specific to the bar: the dots of the workspaces (Hyprland).
+// `WorkspaceDot` draws the dot of every workspace, and a drop covers the active one: the `Goo` of
+// src/View/Theme/Motion.plm sliding from dot to dot in the menu, `WorkspaceRestDrop` (here) at rest.
+
+import "../Theme/Tokens.plm"
+import "../Theme/Motion.plm"
+import "../Theme/Type.plm"
+
+library WorkspacesUi {
+    //  Measures of the eww bar (topbar.scss): step of 40 px, radii 3.5 / 4.5 / 5.5.
+    let DOT_STEP = 40               // step between two dots (center to center), at rest
+    let WORKSPACE_COUNT = 5                    // dots (workspaces)
+    let PILL_WIDTH = WORKSPACE_COUNT * DOT_STEP + 5    // folded pill of the menu: just the dots
+    let DOT_TIGHT = 24              // the same, bar stretched: the dots tighten
+    let DOT_RADIUS = 5.5                 // radius of the active one (the drop)
+    let DOT_ACTIVE = green               // color of the active one (the drop)
+    let DOT_HEIGHT = 30                  // height of a dot (zone)
+    let DOT_RADIUS_REST = 3.5            // radius, empty as well as occupied (only the color changes)
+    let DOT_GROW = 1.5              // growth on hover
+    let DOT_REACH = 14              // equalizer: vertical stretch at most (dot from 9 → 23 px high)
+    let WAVE_LINE = 1               // wave (sound): half thickness of the line…
+    let WAVE_THIN = 0.6             // …thinner for an empty workspace…
+    let WAVE_DIM = 0.5              // …and paler
+
+    //  `s.state`: 0 empty, 1 occupied, 2 active. Hover: the dot grows and turns green.
+    //  Its size is that of the drop (2 × DOT_RADIUS): aligned at 0 on the padding of the bar;
+    //  the gap comes from the `gap` of the row (step − 2 × DOT_RADIUS), the zone covers the whole step.
+    //  `isInert`: no hover, no click, no hand cursor (lock screen).
+    //  `waveLevel` (0..1): the sound; the dot becomes a wave of tint `tint` over the whole width
+    //  of the dots (Motion.WaveDot), superimposed on those of the other workspaces. Its box starts at the
+    //  1st dot: shifted by (rank × step) to the left. `eq` (0..1): the dot stretches in
+    //  height like an equalizer bar, at its own rhythm (Motion.Throb).
+    component WorkspaceDot(s: record, on_pick: event, step: number = DOT_STEP, waveLevel: number = 0, tint: color = green, eq: number = 0, amp: number = WAVE_AMP, isInert: bool = false) {
+        size: 2 * DOT_RADIUS, DOT_HEIGHT
+        //  Drawn according to whether it holds a window (`isUsed`), active or not: the empty active workspace
+        //  leaves no white disc, only the green drop marks it (also while it is on its way there).
+        let dotRadius = DOT_RADIUS_REST
+        let rank = s.id - 1
+        let face = mix(if(s.isUsed, ink, idle), green, hit.hover)
+        //  Active: not stretched (the drop, stretched, covers it; it stays round underneath).
+        Throb(if(s.state == 2, 0, eq), rank, DOT_RADIUS, DOT_HEIGHT / 2, dotRadius, DOT_REACH) {
+            ellipse { at: DOT_RADIUS, DOT_HEIGHT / 2; radius: dotRadius + DOT_GROW * hit.hover; color: face; show: waveLevel <= WAVE_EPS }
+        }
+        WaveDot(waveLevel, -rank * step, 0, (WORKSPACE_COUNT - 1) * step + 2 * DOT_RADIUS, DOT_HEIGHT, rank * step + DOT_RADIUS, dotRadius + DOT_GROW * hit.hover,
+                if(s.isUsed, WAVE_LINE, WAVE_THIN), rank, mix(face, tint, waveLevel), alpha: mix(1, if(s.isUsed, 1, WAVE_DIM), waveLevel), amp: amp)
+        zone box hit { from: DOT_RADIUS - step / 2, 0; size: step, DOT_HEIGHT; cursor: pointer; label: "Desktop {s.id}"; active: not isInert }
+        on press hit { emit on_pick(s.id) }
+    }
+
+    // The dots side by side, `step` apart from center to center. Children: one WorkspaceDot per workspace.
+    component WorkspaceRow(step: number) {
+        size: dots.width, DOT_HEIGHT
+        row dots { gap: step - 2 * DOT_RADIUS; align: center
+            children
+        }
+    }
+
+    //  Porthole: a window on the wallpaper, under the dots, while the workspace changes.
+    let PORTHOLE_PHOTO_WIDTH = 640       // the wallpaper: always wider than the frame, whatever the workspace
+    let PORTHOLE_PHOTO_HEIGHT = 360
+    let PORTHOLE_PHOTO_TOP = -150        // its top, from the one of the frame
+    let PORTHOLE_PHOTO_STEP = 60         // slide per workspace: the wallpaper, far away…
+    let PORTHOLE_NUMBER_STEP = 150       // …the number, nearer…
+    let PORTHOLE_CAPTION_STEP = 250      // …the caption, in front
+    let PORTHOLE_VEIL = 50%              // black over the wallpaper…
+    let PORTHOLE_SHADE = 60%             // …darker along the edges…
+    let PORTHOLE_SHADE_DEPTH = 26        // …over this many px
+    let PORTHOLE_RIM = 7%                // light line around the frame…
+    let PORTHOLE_RIM_WIDTH = 2           // …half of which the frame cuts off
+    let PORTHOLE_NUMBER_BASE = 77        // baseline of the number, from the top of the frame
+    let PORTHOLE_NUMBER_MIDDLE = 45      // its middle, around which it stretches
+    let PORTHOLE_NUMBER_PALE = 28%       // opacity of the number of another workspace
+    let PORTHOLE_CAPTION_MIDDLE = 95     // middle of the caption
+    let PORTHOLE_STRETCH_LOSS = 0.6      // share of the stretch of the number taken from its height
+    let PORTHOLE_PRELOAD = 0.004         // opacity of the tiny copy that keeps the wallpaper loaded
+
+    //  What the porthole looks at, in a frame `w × h` at (`x`, `y`): the wallpaper `photo` under a veil, darker along
+    //  the edges, slid to the workspace `place` (1..5, fractions between two). `bellyWidth, bellyHeight`: radii of the
+    //  lower corners. To place in a BellyClip of the same box.
+    component PortholePhoto(photo: image, hasPhoto: bool, x: number, y: number, w: number, h: number,
+                            bellyWidth: number, bellyHeight: number, place: number) {
+        let photoX = x + (w - PORTHOLE_PHOTO_WIDTH) / 2 - (place - (WORKSPACE_COUNT + 1) / 2) * PORTHOLE_PHOTO_STEP
+        size: 0, 0
+        box { from: x, y; size: w, h; color: NIGHT }
+        image photo { at: photoX, y + PORTHOLE_PHOTO_TOP; size: PORTHOLE_PHOTO_WIDTH, PORTHOLE_PHOTO_HEIGHT; fit: cover; show: hasPhoto }
+        box { from: x, y; size: w, h; color: NIGHT; opacity: PORTHOLE_VEIL }
+        group {
+            blur: PORTHOLE_SHADE_DEPTH / 2
+            PortholeEdge(x, y, w, h, bellyWidth, bellyHeight, PORTHOLE_SHADE_DEPTH, NIGHT, PORTHOLE_SHADE)
+        }
+    }
+
+    //  Line that follows the edge of the porthole, `thickness` wide.
+    component PortholeEdge(x: number, y: number, w: number, h: number, bellyWidth: number, bellyHeight: number,
+                           thickness: number, tint: color, shade: number) {
+        size: 0, 0
+        let right = x + w
+        let bottom = y + h
+        path { stroke: thickness; color: tint; opacity: shade
+               move x, y
+               line x, bottom - bellyHeight
+               curve x + bellyWidth, bottom via x, bottom
+               line right - bellyWidth, bottom
+               curve right, bottom - bellyHeight via right, bottom
+               line right, y
+               close }
+    }
+
+    //  A workspace in the porthole, `w` wide: its number and its caption. `numberPlace, captionPlace`: the
+    //  workspace each of the two planes is on (fractions between two); `stretch`: of the number, by its speed;
+    //  `grown`: 0..1, its size.
+    component WorkspaceSign(rank: number, caption: text, w: number, numberPlace: number, captionPlace: number,
+                            stretch: number, grown: number) {
+        let numberX = w / 2 + (rank - numberPlace) * PORTHOLE_NUMBER_STEP
+        size: 0, 0
+        group {
+            pivot: numberX, PORTHOLE_NUMBER_MIDDLE
+            scale: (1 + stretch) * grown, (1 - stretch * PORTHOLE_STRETCH_LOSS) * grown
+            Numeral("{rank}", numberX, PORTHOLE_NUMBER_BASE, fade: mix(1, PORTHOLE_NUMBER_PALE, clamp(abs(rank - numberPlace), 0, 1)))
+        }
+        Title(caption, wt: WEIGHT_SEMIBOLD, x: w / 2 + (rank - captionPlace) * PORTHOLE_CAPTION_STEP, y: PORTHOLE_CAPTION_MIDDLE, ax: ALPHA_MID, ay: ALPHA_MID)
+    }
+
+    // The active workspace at rest, centred on (`x`, `y`): where nothing moves (lock screen). The menu draws the
+    // `Goo` drop instead, which only finds its place by moving.
+    component WorkspaceRestDrop(x: number, y: number) {
+        size: 0, 0
+        ellipse { at: x, y; radius: DOT_RADIUS; color: DOT_ACTIVE }
+    }
+}

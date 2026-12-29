@@ -1,0 +1,139 @@
+#!/usr/bin/env bash
+# WireGuard profiles for the menu (src/Controller/Vpn.luau).
+#   list           one line per /etc/wireguard/<name>.conf, tab-separated fields:
+#                  name active(0|1) address endpoint allowed dns handshake(epoch, 0: none) rx tx
+#   up|down NAME   wg-quick (root: sudo -n)
+#   rm NAME        down if active, then permanent deletion of the .conf
+#   import PATH    copies a .conf into /etc/wireguard (refused: name taken, incomplete profile,
+#                  Pre/PostUp/Down directives, which wg-quick would run as root)
+#   pick TITLE     window to choose .conf files (bin/lib/portal-picker.py: output, exit codes)
+# .conf files are read and written without privilege: /etc/wireguard belongs to group wireguard
+# (2770, files 660). Only wg-quick and wg show (CAP_NET_ADMIN) go through sudo.
+# Warning: wg-quick (root) runs the Pre/PostUp of a .conf; writing into /etc/wireguard thus equals
+# root. The import refusal protects against dropped .conf files, not against the group itself.
+# Error: message on stderr, code 1.
+set -euo pipefail
+shopt -s extglob
+LC_ALL=C; export LC_ALL
+
+DIR=${VPN_DIR:-/etc/wireguard}           # VPN_DIR: tests on a dummy folder
+GROUP=${VPN_GROUP:-wireguard}
+NAME_RE='^[A-Za-z0-9_][A-Za-z0-9_=+.-]{0,14}$'   # interface name (IFNAMSIZ - 1), not an option (-x)
+
+DIE_PREFIX=""
+. "${0%/*}/lib/common.sh"
+
+valid_name() { [[ $1 =~ $NAME_RE ]] || die 1 "invalid profile name: $1"; }
+
+# Field of a .conf: all occurrences of the key, joined by ", ".
+field() {
+    awk -v k="$2" -F '=' '
+        { line = $0; sub(/#.*/, "", line) }
+        line ~ "^[ \t]*" k "[ \t]*=" {
+            v = substr(line, index(line, "=") + 1); gsub(/^[ \t]+|[ \t]+$/, "", v)
+            gsub(/\t/, " ", v)
+            if (v != "") { out = out sep v; sep = ", " }
+        }
+        END { print out }' "$1"
+}
+
+active_list() { sudo -n wg show interfaces 2>/dev/null | tr ' ' '\n' | sed '/^$/d' || true; }
+
+is_active() { local a; a=$(active_list); grep -qxF "$1" <<<"$a"; }
+
+# No folder (WireGuard not installed): no profile. An unreadable folder stays an error.
+cmd_list() {
+    [[ -e $DIR ]] || return 0
+    [[ -r $DIR && -x $DIR ]] || die 1 "$DIR unreadable: is this user in the $GROUP group?"
+    local active; active=$(active_list)
+    shopt -s nullglob
+    local f name on hs rx tx
+    for f in "$DIR"/*.conf; do
+        name=$(basename "$f" .conf)
+        [[ $name =~ $NAME_RE ]] || continue
+        [[ -r $f ]] || die 1 "$f unreadable: is this user in the $GROUP group?"
+        on=0; hs=0; rx=0; tx=0
+        if grep -qxF "$name" <<<"$active"; then
+            on=1
+            # dump: 1st line = the interface (private key: ignored); then one peer per line:
+            # public key, psk, endpoint, allowed, handshake, rx, tx, keepalive.
+            while IFS=$'\t' read -r _ _ _ _ peer_hs peer_rx peer_tx _; do
+                (( peer_hs > hs )) && hs=$peer_hs
+                rx=$(( rx + peer_rx )); tx=$(( tx + peer_tx ))
+            done < <(sudo -n wg show "$name" dump 2>/dev/null | tail -n +2)
+        fi
+        printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$name" "$on" \
+            "$(field "$f" Address)" "$(field "$f" Endpoint)" "$(field "$f" AllowedIPs)" \
+            "$(field "$f" DNS)" "$hs" "$rx" "$tx"
+    done
+}
+
+# Cause of a failure: the last line that is not a traced command ("[#] …", wg-quick cleanup comes
+# after the error); else the last line.
+cause() { awk '{ last = $0 } !/^\[#\]/ { message = $0 } END { print (message != "" ? message : last) }'; }
+
+cmd_up()   { valid_name "$1"; [[ -f $DIR/$1.conf ]] || die 1 "no profile $1"; sudo -n wg-quick up "$1" 2>&1 >/dev/null | cause >&2; exit "${PIPESTATUS[0]}"; }
+cmd_down() { valid_name "$1"; sudo -n wg-quick down "$1" 2>&1 >/dev/null | cause >&2; exit "${PIPESTATUS[0]}"; }
+
+cmd_rm() {
+    valid_name "$1"
+    local f=$DIR/$1.conf
+    [[ -f $f ]] || die 1 "no profile $1"
+    if is_active "$1"; then sudo -n wg-quick down "$1" >/dev/null 2>&1 || die 1 "cannot stop $1"; fi
+    rm -f -- "$f"
+}
+
+# Tells whether wg-quick would read a hook key (run as root) on a line of file $1: the same steps as the loop
+# of its parse_options, in locale $2 (the spaces it trims depend on it).
+has_hook() {
+    local LC_ALL=$2 line key found=1
+    shopt -s nocasematch
+    while read -r line || [[ -n $line ]]; do
+        key="${line%%\#*}"; key="${key%%=*}"; key="${key##*([[:space:]])}"; key="${key%%*([[:space:]])}"
+        case "$key" in PreUp|PostUp|PreDown|PostDown) found=0 ;; esac
+    done < "$1"
+    shopt -u nocasematch
+    return "$found"
+}
+
+cmd_import() {
+    local src=$1
+    [[ -f $src && ! -L $src ]] || die 1 "not a regular file: $src"
+    [[ $src == *.conf ]] || die 1 "not a .conf file"
+    local name; name=$(basename "$src" .conf)
+    valid_name "$name"
+    [[ -e $DIR/$name.conf ]] && die 1 "a profile named $name already exists"
+    # Copy first, check and install the copy: the source may change meanwhile.
+    TMP=$(mktemp)                       # global: the EXIT trap runs outside the function
+    trap 'rm -f -- "$TMP"' EXIT
+    local tmp=$TMP
+    cat -- "$src" >"$tmp"
+    # bash drops null bytes when it reads, grep does not: neither can be trusted on such a file.
+    (( $(tr -d '\0' <"$tmp" | wc -c) == $(wc -c <"$tmp") )) || die 1 "refused: null byte"
+    grep -qiE '^[[:space:]]*\[Interface\]' "$tmp" || die 1 "no [Interface] section"
+    grep -qiE '^[[:space:]]*PrivateKey[[:space:]]*=' "$tmp" || die 1 "no PrivateKey"
+    # sudo may or may not hand our locale to wg-quick: both readings.
+    { has_hook "$tmp" C || has_hook "$tmp" C.UTF-8; } \
+        && die 1 "refused: PreUp/PostUp/PreDown/PostDown would run as root"
+    install -m 660 -g "$GROUP" -T -- "$tmp" "$DIR/$name.conf"
+}
+
+# Opens on the downloads; without a configured folder, xdg-user-dir answers the home folder.
+cmd_pick() {
+    local start; start=$(xdg-user-dir DOWNLOAD 2>/dev/null) || start=$HOME
+    [[ ${start%/} == "${HOME%/}" && -d $HOME/Downloads ]] && start=$HOME/Downloads
+    command -v python3 >/dev/null || die 3 "python3 missing"
+    # Floating at the center: Hyprland would tile it. The rule only matches this title, and replaces itself.
+    hyprctl eval "hl.window_rule({ name = 'pleamar-vpn-import', match = { title = [[^$1\$]] }, float = true, center = true, size = '900 600' })" >/dev/null 2>&1 || true
+    python3 "${0%/*}/lib/portal-picker.py" conf "$start" "$1"
+}
+
+case "${1:-}" in
+    list)   cmd_list ;;
+    up)     cmd_up "${2:?}" ;;
+    down)   cmd_down "${2:?}" ;;
+    rm)     cmd_rm "${2:?}" ;;
+    import) cmd_import "${2:?}" ;;
+    pick)   cmd_pick "${2:?}" ;;
+    *)      sed -n 2,10p "$0" >&2; exit 1 ;;
+esac

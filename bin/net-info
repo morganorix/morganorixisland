@@ -1,0 +1,60 @@
+#!/bin/sh
+# Network info for the menu (no privilege), one per line, tab-separated fields:
+#   host <name> · dev <interface> · mac <address> · ip <address/prefix> · gw <gateway>
+#   · dns <a, b> (those of the network, not of the VPN) · known <name> <security>
+#   · dnspc <a, b> (only if iwd leaves DNS alone, NameResolvingService=none: the servers of resolv.conf)
+set -u
+LC_ALL=C; export LC_ALL
+
+route=$(ip -j route show default 2>/dev/null)
+dev=$(printf '%s' "$route" | jq -r '.[0].dev // empty' 2>/dev/null)
+gw=$(printf '%s' "$route" | jq -r '.[0].gateway // empty' 2>/dev/null)
+printf 'host\t%s\n' "$(cat /proc/sys/kernel/hostname 2>/dev/null)"
+if [ -n "$dev" ]; then
+    printf 'dev\t%s\n' "$dev"
+    [ -r "/sys/class/net/$dev/address" ] && printf 'mac\t%s\n' "$(cat "/sys/class/net/$dev/address")"
+    ip=$(ip -j -4 addr show dev "$dev" 2>/dev/null | jq -r '.[0].addr_info[0] | "\(.local)/\(.prefixlen)"' 2>/dev/null)
+    printf 'ip\t%s\n' "$ip"
+fi
+[ -n "$gw" ] && printf 'gw\t%s\n' "$gw"
+# DNS of the network interface (resolvconf: iwd's "wlan0.dns"…), not those a VPN forces into
+# /etc/resolv.conf. Interface without entry: no DNS (nothing prefilled), never the VPN's.
+# Without resolvconf, a VPN cannot write /etc/resolv.conf (wg-quick goes through it): that file is right.
+servers='$1 == "nameserver" && !seen[$2]++ { printf "%s%s", sep, $2; sep = ", " }'
+# Prints the servers of /etc/resolv.conf, "a, b".
+resolv_servers() { awk "$servers" "${NET_RESOLV:-/etc/resolv.conf}" 2>/dev/null; }
+dns=
+if command -v resolvconf >/dev/null 2>&1; then
+    if [ -n "$dev" ]; then
+        keys=
+        set -f   # keys taken as is, never expanded into file names
+        for k in $(resolvconf -i 2>/dev/null); do   # -l stops at the first missing name: only existing ones
+            case $k in "$dev" | "$dev".*) keys="$keys $k" ;; esac
+        done
+        # shellcheck disable=SC2086
+        [ -n "$keys" ] && dns=$(resolvconf -l $keys 2>/dev/null | awk "$servers")
+        set +f
+    fi
+else
+    dns=$(resolv_servers)
+fi
+[ -n "$dns" ] && printf 'dns\t%s\n' "$dns"
+# iwd told not to handle DNS ([Network] NameResolvingService=none): the servers the PC uses, whoever wrote them.
+service=$(awk '
+    /^[ \t]*\[/ { net = /^[ \t]*\[Network\][ \t\r]*$/; next }
+    net && /^[ \t]*NameResolvingService[ \t]*=/ { value = $0; sub(/^[^=]*=[ \t]*/, "", value); sub(/[ \t\r]+$/, "", value) }
+    END { print value }' "${NET_IWD_CONF:-/etc/iwd/main.conf}" 2>/dev/null)
+if [ "$service" = none ]; then
+    pc=$(resolv_servers)
+    [ -n "$pc" ] && printf 'dnspc\t%s\n' "$pc"
+fi
+
+# iwctl: fixed-column table (name: 34 characters from the 3rd), ANSI colors.
+iwctl known-networks list 2>/dev/null \
+    | sed 's/\x1b\[[0-9;]*m//g' \
+    | awk 'NR > 4 && length($0) > 36 {
+        name = substr($0, 3, 34); sub(/ +$/, "", name)
+        rest = substr($0, 37); split(rest, f, " ")
+        if (name != "") printf "known\t%s\t%s\n", name, f[1]
+    }'
+exit 0

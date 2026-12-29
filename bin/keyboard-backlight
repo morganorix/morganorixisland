@@ -1,0 +1,91 @@
+#!/bin/sh
+# Keyboard backlight: turn-off delay and what turns it back on (src/Controller/Keyboard.luau).
+# Usage: keyboard-backlight info | timeout 10s|30s|1m|5m|15m|1h | wake keyboard=on|off touchpad=on|off
+# Writes go through `sudo -n tee` on two fixed driver files, whitelisted values.
+# The driver only applies the first item of a write to start_triggers: one item per write.
+# Exit codes: 2 usage, 3 no backlight, 4 write refused.
+# KEYBOARD_BACKLIGHT_SYS: root of /sys (tests); set = write without sudo.
+set -u
+SYS="${KEYBOARD_BACKLIGHT_SYS:-/sys}"
+if [ -n "${KEYBOARD_BACKLIGHT_SYS:-}" ]; then SUDO=""; else SUDO="sudo -n"; fi
+
+DIE_PREFIX="keyboard-backlight : "
+. "${0%/*}/lib/common.sh"
+
+# First keyboard backlight that has a turn-off delay.
+find_led() {
+    for d in "$SYS"/class/leds/*::kbd_backlight; do
+        [ -e "$d/stop_timeout" ] && { echo "$d"; return 0; }
+    done
+    return 1
+}
+
+# APPLIED: what this call already wrote, named if a later write is refused.
+APPLIED=""
+w() {
+    printf '%s\n' "$1" | $SUDO tee "$2" >/dev/null 2>&1 ||
+        die 4 "écriture refusée : ${2#"$SYS"/} ← $1${APPLIED:+ (déjà appliqué : $APPLIED)}"
+}
+
+# on|off → state of a trigger in start_triggers ("+keyboard -touchpad").
+state_of() {
+    case " $(r "$LED/start_triggers") " in
+        *" +$1 "*) echo on ;;
+        *" -$1 "*) echo off ;;
+        *) echo "" ;;
+    esac
+}
+
+cmd_info() {
+    echo "timeout=$(r "$LED/stop_timeout")"
+    [ -e "$LED/start_triggers" ] || return 0
+    echo "wake_keyboard=$(state_of keyboard)"
+    echo "wake_touchpad=$(state_of touchpad)"
+}
+
+cmd_timeout() {
+    case "$1" in
+        10s|30s|1m|5m|15m|1h) w "$1" "$LED/stop_timeout" ;;
+        *) die 2 "délai inconnu : $1" ;;
+    esac
+}
+
+cmd_wake() {
+    [ $# -ge 1 ] || die 2 "usage : wake keyboard=on|off touchpad=on|off"
+    [ -e "$LED/start_triggers" ] || die 3 "déclencheurs non pris en charge"
+    for a in "$@"; do   # check everything before the first write: never a partial apply
+        case "$a" in
+            keyboard=on|keyboard=off|touchpad=on|touchpad=off) ;;
+            *) die 2 "déclencheur inconnu : $a" ;;
+        esac
+    done
+    for a in "$@"; do
+        case "$a" in
+            *=on) w "+${a%=on}" "$LED/start_triggers" ;;
+            *=off) w "-${a%=off}" "$LED/start_triggers" ;;
+        esac
+        APPLIED="$APPLIED${APPLIED:+ }$a"
+    done
+}
+
+# One writer at a time (two settings sent back to back).
+lock() {
+    DIR="${XDG_STATE_HOME:-$HOME/.local/state}/pleamar-menu"
+    mkdir -p "$DIR" || exit 1
+    exec 9>"$DIR/keyboard-backlight.lock"
+    flock 9 || exit 1
+}
+
+ACTION="${1:-}"
+case "$ACTION" in
+    info|timeout|wake) ;;
+    *) die 2 "info | timeout 10s|30s|1m|5m|15m|1h | wake keyboard=on|off touchpad=on|off" ;;
+esac
+shift
+[ "$ACTION" != timeout ] || [ $# -eq 1 ] || die 2 "usage : timeout <délai>"
+LED=$(find_led) || die 3 "aucun rétroéclairage de clavier"
+case "$ACTION" in
+    info) cmd_info ;;
+    timeout) lock; cmd_timeout "$1" ;;
+    wake) lock; cmd_wake "$@" ;;
+esac

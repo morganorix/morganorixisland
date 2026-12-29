@@ -1,0 +1,55 @@
+#!/bin/sh
+# Screen sleep: hypridle, with the menu's config (never the user's), turns the screen off after
+# N minutes without any input; the first gesture turns it back on.
+# Usage: screen-idle on <minutes 1..1440> | off        (src/Controller/Idle.luau)
+# Exit 3: no hypridle. Only the process started here is stopped (pid noted, checked in /proc).
+set -u
+DIR="${XDG_STATE_HOME:-$HOME/.local/state}/pleamar-menu"
+CONF="$DIR/hypridle.conf"
+PID="$DIR/hypridle.pid"
+
+stop() {
+    [ -f "$PID" ] || return 0
+    p=$(cat "$PID")
+    case "$p" in ''|*[!0-9]*) rm -f "$PID"; return 0 ;; esac
+    # the pid may have been reused by another process: kill only our hypridle
+    if tr '\0' ' ' < "/proc/$p/cmdline" 2>/dev/null | grep -qF "hypridle -q -c $CONF"; then
+        kill "$p" 2>/dev/null
+        # stopped with the screen off, its on-resume would never fire: turn it on
+        hyprctl dispatch 'hl.dsp.dpms({ action = "on" })' >/dev/null 2>&1
+    fi
+    rm -f "$PID"
+}
+
+# one setting at a time (fast clicks): shared .tmp and pid files
+umask 077
+mkdir -p "$DIR" || exit 1
+exec 9>"$DIR/lock"
+flock 9 || exit 1
+
+case "${1:-}" in
+    off) stop ;;
+    on)
+        min="${2:-}"
+        case "$min" in ''|*[!0-9]*) echo "screen-idle : délai invalide : $min" >&2; exit 2 ;; esac
+        min=$(printf '%s' "$min" | sed 's/^0*//')       # "08" is not octal
+        [ -n "$min" ] || min=0
+        if [ "$min" -lt 1 ] || [ "$min" -gt 1440 ]; then echo "screen-idle : délai invalide : $min" >&2; exit 2; fi
+        command -v hypridle >/dev/null || { echo "screen-idle : hypridle absent" >&2; exit 3; }
+        tmp="$CONF.tmp"
+        cat > "$tmp" <<EOF || exit 1
+# Written by bin/screen-idle (pleamar menu): do not edit, rewritten at each setting.
+listener {
+    timeout = $((min * 60))
+    on-timeout = hyprctl dispatch 'hl.dsp.dpms({ action = "off" })'
+    on-resume = hyprctl dispatch 'hl.dsp.dpms({ action = "on" })'
+}
+EOF
+        mv -f "$tmp" "$CONF" || exit 1
+        stop
+        # detached (setsid): outlives this script and the menu
+        # noted by the process itself, then replaced by hypridle (exec): the pid is its own
+        sh -c 'echo $$ > "$1"; exec setsid hypridle -q -c "$2"' sh "$PID" "$CONF" >/dev/null 2>&1 9>&- &
+        ;;
+    *) echo "screen-idle : on <minutes> ou off" >&2; exit 2 ;;
+esac

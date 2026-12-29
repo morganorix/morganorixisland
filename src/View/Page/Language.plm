@@ -1,0 +1,29 @@
+part PageLanguage {
+    // Language page: automatic or chosen language of the menu.
+    page language "Language" {
+        let LANGUAGE_LIST_HEIGHT = min(langs.count, SELECT_ROWS) * OPT_HEIGHT   // = unfolded Select
+        let languageShown = not isLanguageAuto or languageAlive > 0.5
+        column pg_language { at: PAGE_X, PAGE_Y
+            Page("LANGUAGE", navigateBack) {
+                //  Automatic language off: the list blooms below, like a found network;
+                //  turned back on: it disappears, like a forgotten network (Motion.Vanish).
+                //  The gap follows the real place of the row (bloom, then close after the disappearance).
+                column { gap: if(languageShown, GAP * clamp(lang_row.height / ROW_HEIGHT, 0, 1), 0)
+                    SwitchRow(Icons.globe, "Automatic language", languageSys, isLanguageAuto, languageSwitch)
+                    column lang_row { show: languageShown
+                        Vanish(not isLanguageAuto, PAGE_WIDTH, ROW_HEIGHT + if(isLanguageOpen, LANGUAGE_LIST_HEIGHT, 0), card, corner: RADIUS_CARD,
+                              uid: if(isLanguageAuto, 0, 1), isFresh: not isLanguageAuto) {
+                            whole {
+                                FieldRow(Icons.translate, "Language") {
+                                    Select(languageName, isLanguageOpen, languageMenu, langs.count) {
+                                        for l in langs { SelectItem(l.name, l.on, setLanguage, l.index) }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

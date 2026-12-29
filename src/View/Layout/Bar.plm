@@ -1,0 +1,306 @@
+// The pill. Three states, each with its "bubble gum" spring:
+//   folded: the 5 workspace dots, centered (like the eww bar);
+//   bar: hover or Super+Space → stretches (flattens when starting, bounces) into
+//              dots · date · search · bell;
+//   open: typing in the search, click or bell → the panel flows below.
+
+part Bar {
+    //  Rule: fixed inner padding (PAD, the one of the panel), content aligned at 0 from that padding,
+    //  GAP between elements. Folded, the dots stay centered in the pill (eww bar).
+    let idleIn = (foldedWidth - (WORKSPACE_COUNT - 1) * DOT_STEP * min(1, foldedWidth / PILL_WIDTH)) / 2 - DOT_RADIUS
+    //  Bar content: the width of the pill brought back to the one of the normal panel (widened Theme page: stays centered).
+    //  In proportion to the stretch (openShown): folded on the Theme page, the band stays the pill (dots centered).
+    let bandWidth = pillWidth * min(1, PANEL_WIDTH / mix(PANEL_WIDTH, panelWidthNow, openShown))
+    let bandX = CENTER_X - bandWidth / 2
+    let barIn = if(openShown < 0, (bandWidth - (WORKSPACE_COUNT - 1) * step) / 2 - DOT_RADIUS, mix(idleIn, PAD, openShown))   // bounce: stay centered
+    let SEP_HEIGHT = 18                   // height of the rule
+    let RULE_IN = SPACE_EXTRA_LARGE              // inset of the rule under the open bar
+    let GOO_WIDTH = 0.6                  // width of the drop, in dot steps
+    let GOO_WAIT = 0.07              // start of the drop delayed (s): a burst of workspace changes animates only the last
+    let QUERY_OFFSET_Y = 8                 // top of the typed text: above the middle (fontSizeLarge line)
+    let BELL_GAP = 5                 // bell and its counter: a single element
+    let SEARCH_WIDTH = 260               // search field: fixed width, anchored to the bell
+    //  Player drop (pill folded, a music player there: `bandOn`): it hangs in the middle of the pill,
+    //  attached (Motion.Goo, `isHeld`: never breaks), the spinning cover art inside (PlayerUi.PlayerBubble).
+    //  Arrival: the drop goes down in bubble gum, then the cover blooms; departure: the cover fades
+    //  first (`quick`), then the drop goes back up into the pill without bounce.
+    let BUBBLE_RADIUS = 24                // radius of the drop (48 px)
+    let BUBBLE_NECK = 8              // neck: between the bottom of the pill and the top of the drop
+    let BUBBLE_DROP = 2 * BUBBLE_RADIUS + BUBBLE_NECK      // depth of the pocket, hanging
+    let BUBBLE_WALL = 12             // edge it hangs from: a thin neck
+    let BUBBLE_INSET = 2             // the cover art, inset from the edge of the drop
+    let bubbleX = CENTER_X                                   // in the middle of the pill
+    let bubbleY = barHeight + portholeDepth + BUBBLE_DROP - BUBBLE_RADIUS        // its center, hanging
+    prop bubbleIn = 0 ~settle       // the cover art, once the drop has arrived
+    //  Toward the large player: the drop leaves first, at once (cover then rise on `instant`), then the
+    //  panel opens, DECK_AFTER later. On the way back, `bandOn` brings it down again.
+    let DECK_AFTER = 0.2             // s: end of the rise (cover ~90 ms then drop ~90 ms, two `instant`)
+    prop calling = 0                 // 1: the drop leaves for the large player
+    prop callProgress = 0                  // seconds since
+    spin callProgress by if(calling > 0.5, 1, 0)
+    let FOLDED = 0.98                // share of the fold beyond which the pill is back to its shape
+    let REST_SECONDS = 0.6                 // s: pill folded for at least this long before the drop comes out again
+    let pillRest = openAmountSpringBack < 1 - FOLDED and panelHeight < BAR_HEIGHT + 1      // menu closed again: pill back to its shape
+    prop restProgress = 0                  // seconds since (clock stopped beyond REST_SECONDS; at load, the drop goes down REST_SECONDS later)
+    spin restProgress by if(pillRest and restProgress <= REST_SECONDS, 1, 0)
+    on change pillRest while not pillRest { restProgress: 0 ~0ms }
+    let dropFree = pillRest and restProgress > REST_SECONDS and not isThemeDropNear and not isThemeDrop      // pill first, drop REST_SECONDS later
+    let bubbleOn = bandOn and not isVoiceOn and calling < 0.5 and dropFree
+    on change bubbleOn while bubbleOn { bubbleIn: if(bubbleOn, 1, 0) after 450ms }
+    on change bubbleOn while not bubbleOn and calling < 0.5 { bubbleIn: 0 ~quick }
+    on change bubbleOn while not bubbleOn and calling > 0.5 { bubbleIn: 0 ~instant }
+    let bubbleHang = bubbleOn or bubbleIn > ALPHA_EPS     // the drop goes back up only once the cover has faded
+    //  Voice drop (audio conversation: `isVoiceOn`, src/Service/VoiceWatch.luau): the same drop, in place
+    //  of the player one (priority: voice > player), a microphone that pulses with the voice inside (SoundUi.VoiceBubble);
+    //  arrival and departure like the cover art. A click opens the menu on the Sound page; hover does nothing.
+    prop voiceIn = 0 ~settle
+    let voiceBubble = isVoiceOn and not bar and not open and dropFree
+    on change voiceBubble while voiceBubble { voiceIn: if(voiceBubble, 1, 0) after 450ms }
+    on change voiceBubble while not voiceBubble { voiceIn: 0 ~quick }
+    let voiceHang = voiceBubble or voiceIn > ALPHA_EPS
+    on change bandOn while not bandOn { calling: 0 ~0ms; callProgress: 0 ~0ms }    // opened another way meanwhile: give up
+    on change callProgress > DECK_AFTER while calling > 0.5 and bandOn {
+        calling: 0 ~0ms
+        callProgress: 0 ~0ms
+        bar = true
+        open = true
+        view = playerDeck
+    }
+    let searchEnd = bandX + bandWidth - PAD - bell.width - GAP      // the search ends at the bell…
+    let bellFaceWidth = bell.width + GAP                          // background of the bell: half a GAP on each side
+    prop bellPop = 0 ~gum
+    let searchX = searchEnd - SEARCH_WIDTH                        // … the time and the rule stick to its left
+    //  Sound (default output, `vu`) on the folded pill: the dots become overlapping colored
+    //  waves (WorkspaceDot, Motion.WaveDot), the drop fades. They
+    //  appear on a slow curve (`heardLate`, `linger` spring); on silence, they turn off
+    //  at once, in ~2.4 s (`heardOff`, `fade` spring), and fade
+    //  while the bar opens (hover, opening); they come back on closing. Full amplitude
+    //  as soon as it plays, whatever the volume (the measured level follows the volume).
+    //  Bar or panel open: the dots and the drop stretch as an equalizer to the rhythm of the
+    //  music (Motion.Throb, `equalizerLevel`: level relative to its average).
+    //  Workspace change: the waves quickly become dots again (`apart`, `settle` spring)
+    //  and stay so while workspaces keep changing; they leave again after CALM_SECONDS without a change
+    //  (`since`, restarted at each change), in RETURN_SECONDS (`waveBack`).
+    //  SOUND_EPS: the engine rounds the level to the hundredth and gives a flat 0 with no stream or output
+    //  asleep; any non-zero level therefore counts as sound (a browser at 40 % volume plays
+    //  around 0.01–0.03). Also serves as floor of `levelMean` in `equalizerLevel` (no division by 0).
+    let SOUND_EPS = 0.003            // level under which it is silence (see above)
+    let LINGER_LOW = 0.15             // `heardLate`: off below…
+    let LINGER_HIGH = 0.75             // …full above (same curve on appearing and on turning off)
+    prop heardLate = 0 ~linger
+    //  If the level measurement freezes (pleamar#164), the music of a player keeps its waves.
+    let heardOn = if((vu.level > SOUND_EPS and isSoundHeard) or isPlayerPlaying, 1, 0)
+    follow heardLate = heardOn
+    //  On silence, the waves turn off at once (`heardOff`, `fade` spring), without the pause of `heardLate`;
+    //  when sound returns, `heardOff` rises fast and `heardLate` keeps the same appearance.
+    prop heardOff = 1
+    on change heardOn while heardOn == 0 { heardOff: 0 ~fade }
+    on change heardOn while heardOn == 1 { heardOff: 1 ~settle }
+    let closed = 1 - clamp(openAmountSpringBack, 0, 1)
+    let heard = min(smooth(LINGER_LOW, LINGER_HIGH, heardLate), heardOff)
+    let soundOn = heard * closed
+    let equalizerOn = heard * (1 - closed)          // bar or panel open: dots as an equalizer…
+    prop levelMean = 0 ~linger                  // …that follow the level relative to its recent average:
+    follow levelMean = vu.level                 //    they pulse with the music, whatever the volume
+    let EQUALIZER_FLOOR = 0.6                        //    share of the average level removed: only the beats stretch
+    let levelBeat = clamp(vu.level / max(levelMean, SOUND_EPS) - EQUALIZER_FLOOR, 0, 1)
+    let equalizerLevel = equalizerOn * levelBeat
+    //  Music, pill folded: the amplitude of the waves follows the sound, between MUSIC_AMP_MIN and full; more
+    //  sensitive than the equalizer: lowest at MUSIC_FLOOR times the average level, full MUSIC_SPAN above.
+    let MUSIC_AMP_MIN = 0.4
+    let MUSIC_FLOOR = 0.9
+    let MUSIC_SPAN = 0.2
+    prop musicLevel = 0 ~quick
+    follow musicLevel = clamp((vu.level / max(levelMean, SOUND_EPS) - MUSIC_FLOOR) / MUSIC_SPAN, 0, 1)
+    //  Conversation, pill folded (voice drop, `voiceIn`): the music waves, appearing on the same
+    //  slow curve (`voiceLate`, `linger` spring), kept the whole call; their amplitude follows the voice (microphone or incoming
+    //  sound: the loudest of the bin/voice-bands bands), almost a straight line in silence (VOICE_AMP_MIN).
+    let VOICE_AMP_MIN = 0.15
+    prop voiceLevel = 0 ~quick
+    follow voiceLevel = max(voiceLow, max(voiceMid, voiceHigh))
+    prop voiceLate = 0 ~linger
+    follow voiceLate = voiceIn
+    let voiceWave = smooth(LINGER_LOW, LINGER_HIGH, voiceLate) * closed
+    let waveAmp = WAVE_AMP * mix(mix(MUSIC_AMP_MIN, 1, musicLevel), mix(VOICE_AMP_MIN, 1, voiceLevel), voiceWave)
+    let CALM_SECONDS = 1.5                 // seconds without a workspace change before the waves come back…
+    let RETURN_SECONDS = 2.4               // …in as much time as they take to turn off in silence
+    prop since = 0                   // seconds since the last change (clock stopped beyond)
+    spin since by if(since < CALM_SECONDS + RETURN_SECONDS, 1, 0)
+    let waveBack = smooth(CALM_SECONDS, CALM_SECONDS + RETURN_SECONDS, since)      // waves coming back, 0 → 1
+    on change wsa {
+        apart: max(apart, 1 - waveBack) ~0ms    // restarts from the shown state (interrupted return: no jump)
+        since: 0 ~0ms
+    }
+    prop apart = 0 ~settle           // dots: fast on change
+    follow apart = if(since < CALM_SECONDS, 1, 0)
+    //  Pulse of the red dot of a running film (drop below, film tile of home).
+    let REC_PULSE = 180              // degrees per second: one pulse of the dot in 2 s
+    let REC_LOW = 0.35               // opacity of the dot at the low of the pulse
+    prop recProgress = 0                   // degrees of the pulse: advances only during the film (no `time`,
+    spin recProgress by if(captureRec == 1, REC_PULSE, 0)   // which would keep the scene awake)
+    let recBeat = if(captureRec == 1, mix(REC_LOW, 1, (1 + cos(recProgress)) / 2), REC_LOW)
+    //  Drop of the two long jobs, pill folded: a film being recorded, a montage being rendered or stored
+    //  (then its ✓). Attached to the right end of the pill (Motion.Goo, `isHeld`): out with a bounce, back
+    //  without. Its content (CaptureUi.JobBubble) comes once it is out.
+    let JOB_RADIUS = 15                  // radius of the drop
+    let JOB_REACH = 24                   // from the end of the pill to the center of the drop
+    let JOB_WALL = 9                     // edge it pushes: a thin neck
+    let JOB_UNIT = JOB_REACH + JOB_RADIUS
+    prop jobIn = 0 ~settle
+    prop isJobRing = 0                   // what the drop holds: 1 montage ring, 0 record dot (kept while it goes back)
+    on change isCaptureMontage while isCaptureMontage { isJobRing: 1 ~0ms }
+    on change captureRec while captureRec == 1 { isJobRing: 0 ~0ms }
+    let jobDrop = (captureRec == 1 or isCaptureMontage or isCaptureMontageDone) and not bar and not open and dropFree
+    on change jobDrop while jobDrop { jobIn: if(jobDrop, 1, 0) after 250ms }   // once the pill has folded (the engine only takes a literal here)
+    on change jobDrop while not jobDrop { jobIn: 0 ~quick }
+    let jobHang = jobDrop or jobIn > ALPHA_EPS
+    let jobX = pillX + pillWidth + JOB_REACH          // center of the drop, hanging
+    //  Content of the three attached drops (`bubbleIn`, `voiceIn`, `jobIn`): a change or an `after` that falls
+    //  while the engine reads the scene again is lost. One clock reads the state: as long as a content is not
+    //  where its drop wants it, it is sent there again, later than the longest delay above (450 ms).
+    let CONTENT_LATE_SECONDS = 0.6           // s between two reminders
+    let isBubbleAstray = if(bubbleOn, bubbleIn < 1 - ALPHA_EPS, bubbleIn > ALPHA_EPS)
+    let isVoiceAstray = if(voiceBubble, voiceIn < 1 - ALPHA_EPS, voiceIn > ALPHA_EPS)
+    let isJobAstray = if(jobDrop, jobIn < 1 - ALPHA_EPS, jobIn > ALPHA_EPS)
+    let isContentAstray = isBubbleAstray or isVoiceAstray or isJobAstray
+    prop contentAstrayProgress = 0               // seconds spent waiting for a content (stopped otherwise)
+    spin contentAstrayProgress by if(isContentAstray, 1, 0)
+    //  Back to 0 at each new wish: a reminder never cuts a delay short.
+    on change bubbleOn { contentAstrayProgress: 0 ~0ms }
+    on change voiceBubble { contentAstrayProgress: 0 ~0ms }
+    on change jobDrop { contentAstrayProgress: 0 ~0ms }
+    on change isContentAstray while not isContentAstray { contentAstrayProgress: 0 ~0ms }
+    let contentReminder = floor(contentAstrayProgress / CONTENT_LATE_SECONDS)
+    on change contentReminder while contentReminder > 0 and bubbleOn { bubbleIn: 1 }
+    on change contentReminder while contentReminder > 0 and not bubbleOn { bubbleIn: 0 ~quick }
+    on change contentReminder while contentReminder > 0 and voiceBubble { voiceIn: 1 }
+    on change contentReminder while contentReminder > 0 and not voiceBubble { voiceIn: 0 ~quick }
+    on change contentReminder while contentReminder > 0 and jobDrop { jobIn: 1 }
+    on change contentReminder while contentReminder > 0 and not jobDrop { jobIn: 0 ~quick }
+    let waveLevel = max(soundOn, voiceWave) * if(since < CALM_SECONDS, 1 - clamp(apart, 0, 1), waveBack)
+    //  Workspace drop and waves: it fades while the waves are born; once the waves are whole
+    //  (`gooHid`), it comes back only after the dots are round again, at once as a bubble (Motion.Bloom).
+    prop gooHid = 0
+    on change waveLevel > 1 - WAVE_EPS while waveLevel > 1 - WAVE_EPS { gooHid: 1 ~0ms }
+    on change waveLevel <= WAVE_EPS while waveLevel <= WAVE_EPS { gooHid: 0 ~0ms }
+    //  Player drop: hovering or pressing it opens the large player (Page/PlayerDeck.plm);
+    //  the dots still open the menu.
+    zone ellipse bandhit { at: bubbleX, bubbleY; radius: BUBBLE_RADIUS; cursor: pointer; label: "Player"
+                           active: bubbleOn and bubbleIn > 0.5 }
+    zone ellipse voicehit { at: bubbleX, bubbleY; radius: BUBBLE_RADIUS; cursor: pointer; label: "Sound"
+                            active: voiceBubble and voiceIn > 0.5 }
+    let stripIn = max(portholeExtra, 0) / 2      // the porthole widens the pill, not the zone of the dots
+    zone box strip { from: bandX + stripIn, 0; size: min(bandWidth - stripIn, max(max(PILL_WIDTH, barIn - stripIn + lead.width + GAP / 2), if(wide > 0.5, searchX - GAP / 2 - bandX - stripIn, 0))), barHeight; corner: CORNER_RADIUS; cursor: pointer; label: "Menu" }
+    //  Drop of the long jobs (after `strip`: the press goes to the last declared zone): a click stops the
+    //  film; during a montage it opens the menu on home, on the tile.
+    zone ellipse rec_hit { at: jobX, BAR_Y; radius: JOB_RADIUS; cursor: pointer; label: "Stop the recording"
+                           active: jobDrop and jobIn > 0.5 and captureRec == 1 }
+    zone ellipse montagehit { at: jobX, BAR_Y; radius: JOB_RADIUS; cursor: pointer; label: "Menu"
+                              active: jobDrop and jobIn > 0.5 and captureRec != 1 }
+    on press rec_hit { emit captureStop }
+    on press montagehit { emit openHome }
+
+    //  Dots aligned at 0 on the padding; time, date and rule stuck to the left of the search.
+    //  The dots follow the pill: same flattening (Squash), at the same pace.
+    Squash(pillSpeed + pillWobble / SQUASH_GAIN, CENTER_X, BAR_Y) {
+        row lead {
+            at: bandX + barIn, BAR_Y
+            anchor: left middle
+            gap: GAP
+            align: center
+            WorkspaceRow(step) {
+                for s in slots { group { size: 2 * DOT_RADIUS, DOT_HEIGHT
+                    WorkspaceDot(s, workspaceSwitch, step: step, waveLevel: waveLevel, tint: pick(s.id - 1, green, cool, amber, red, ink), eq: equalizerLevel, amp: waveAmp)
+                } }
+            }
+        }
+        row stamp {
+            at: searchX - GAP, BAR_Y
+            anchor: right middle
+            gap: GAP
+            align: center
+            opacity: wide
+            show: wide > ALPHA_EPS
+            column clock { gap: 0; align: end
+                Heading(hour)
+                Small(today, wt: WEIGHT_SEMIBOLD)
+            }
+            box { size: 1, SEP_HEIGHT; color: line }
+        }
+        group {
+            show: wsa > 0
+            opacity: 1 - waveLevel
+            Bloom(gooHid < 0.5, bandX + barIn + DOT_RADIUS + max(wsa - 1, 0) * step, BAR_Y, from: 0) {
+                Throb(equalizerLevel, WORKSPACE_COUNT, CENTER_X, BAR_Y, DOT_RADIUS, DOT_REACH) {
+                    Goo(max(wsa - 1, 0), bandX + barIn + DOT_RADIUS, BAR_Y, DOT_RADIUS, DOT_ACTIVE, DOT_ACTIVE, step * GOO_WIDTH, unit: step, wait: GOO_WAIT,
+                        tug: stretchBrisk, fall: releaseBrisk)
+                }
+            }
+        }
+    }
+
+    group {
+        opacity: wide
+        show: wide > ALPHA_EPS
+        //  The engine fixes the size of a field at load: drawn at the largest scale,
+        //  then shrunk to `textScale` (never enlarged, so sharp); width and height compensated.
+        group {
+            pivot: searchX, BAR_Y
+            scale: Theme.textScale / TEXT_SCALE_MAX, Theme.textScale / TEXT_SCALE_MAX
+            input query { at: searchX, BAR_Y - QUERY_OFFSET_Y * TEXT_SCALE_MAX; width: (searchEnd - searchX) * TEXT_SCALE_MAX / Theme.textScale
+                          size: FONT_SIZE_INPUT * TEXT_SCALE_MAX; color: ink; family: Theme.font
+                          placeholder: "Search…"; selection: ring; label: "Search" }
+        }
+        //  Bell: only its background reacts (hover, press), the text stays sharp.
+        group {
+            move: searchEnd + GAP / 2, BAR_Y - CTL_HEIGHT / 2
+            Pop(bellPop, bellFaceWidth / 2, CTL_HEIGHT / 2) {
+                ActFace(bellFaceWidth, CTL_HEIGHT, bellhit.hover, bellhit.pressed, base: hover, tone: hover, rest: 0, lift: ALPHA_FULL)
+            }
+        }
+        row bell {
+            at: bandX + bandWidth - PAD, BAR_Y
+            anchor: right middle
+            gap: BELL_GAP
+            align: center
+            Glyph(if(isDoNotDisturb, Icons.bellOff, Icons.bell), tone: if(notes.total > 0, green, dim), typeFamily: Theme.mono)
+            Body("{notes.total}", wt: WEIGHT_SEMIBOLD, tone: green) { show: notes.total > 0 }
+        }
+    }
+    //  Click in the search: the panel comes down, `focus query` lends the keyboard (only sure
+    //  way in on_demand, even for a panel opened by hover). Surface already on the keyboard (isKeyboardFocused) or
+    //  called from the keyboard (by_key): the zone withdraws, the click places the cursor in the field.
+    zone box searchhit { from: searchX - GAP / 2, SPACE_XXS; size: searchEnd - searchX + GAP, barHeight - 2 * SPACE_XXS; cursor: text; label: "Search"; active: wide > 0.5 and not isKeyboardFocused and not by_key }
+    zone box bellhit { from: searchEnd + GAP / 2, SPACE_XXS; size: bandX + bandWidth - searchEnd - GAP / 2, barHeight - 2 * SPACE_XXS; corner: RADIUS_CTL; cursor: pointer; label: "Notifications"; active: wide > 0.5 }
+
+    on hover strip for 120ms while not bar and not open { emit openHome }
+    on press strip while not open { emit openHome }
+    on openHome { bar = true; open = true; view = root }
+    on hover bandhit for 120ms while not bar and not open { calling: 1 ~0ms }
+    on press bandhit while not open { calling: 1 ~0ms }
+    on press voicehit while not open { bar = true; open = true; view = sound }
+    on press strip while open { emit collapse }
+    on press right strip { }                                      // right click without effect: the engine no longer closes the scene (E5 emergency exit)
+    on press searchhit while open { focus query }
+    on press searchhit while not open { bar = true; open = true; view = root; focus query }
+    on focus { isKeyboardFocused = true }
+    on blur { isKeyboardFocused = false }
+    on enter bellhit { impulse bellPop POP_KICK }
+    on press bellhit { bar = true; open = true; view = notifications; isToastShown = false }
+    //  Super+Space: menu closed, opens the panel on home, keyboard in the field; open (mouse,
+    //  key, keyboard), folds it. `by_key`: the mouse is not there, `away` does not count.
+    //  Rules of an event run in written order: none must wake the next one.
+    on summon while bar or open { emit collapse }
+    on summon while not bar and not open { emit appear }
+    on appear { bar = true; open = true; by_key = true; view = root; focus query }
+    on enter panelhit { by_key = false; isPeeked = false }
+    on collapse { open = false; isPanelDropping = false; isPanelFull = false; bar = false; by_key = false; isPinnedOpen = false; isPeeked = false; blur }
+    //  Volume key: opens on the Sound page; brightness key: on the Display page; keyboard backlight key: on the Keyboard page; closes 2 s
+    //  after the last key of a burst, unless the mouse entered the panel meanwhile.
+    //  `peek(n)` (bin/media-key, bin/keyboard-watch): opens the panel; the page (0 Sound, 1 Display, 2 Keyboard) is chosen by the logic (Feature:peekPage).
+    on peek(v) while not open { bar = true; open = true; isPeeked = true }
+    on peek(v) { peekCount = peekCount + 1 }
+    on still peekCount for 2s while isPeeked { emit collapse }
+    on key Escape while (bar or open) and view == root { emit collapse }
+    on away panelhit, strip for 1200ms while (bar or open) and not by_key and not isPinnedOpen { emit collapse }
+}

@@ -1,0 +1,283 @@
+// Image editor (Controller/Capture.luau, edit* methods; Service/CaptureEdit.luau): wide page, centered like
+// the Theme page. The 1280 × 720 preview of the draft, the toolbar placed on top (tools, colors, size,
+// undo), the running operation drawn during the drag, the Crop frame;
+// at the bottom right of the preview, the floating Save and Copy block. Comment: a field placed at the clicked
+// point, in the style of its bubble.
+part PageCaptureEdit {
+    // Image editor page: preview of the capture, tools and save buttons.
+    page captureEdit "Edit image" {
+        let EDIT_X  = (PANEL_WIDTH - EDIT_WIDTH) / 2     // the wide page overflows the narrow panel, centered
+        let CAPTURE_PREVIEW_WIDTH      = EDIT_WIDTH - 2 * PAD           // preview: CaptureEdit.PREVIEW_W…
+        let CAPTURE_PREVIEW_HEIGHT      = 720                        // …and PREVIEW_H
+        let PREVIEW_DARK = rgb(0, 0, 0)               // background of the rest of the preview, outside the Crop frame
+        //  Tools: indexes of CaptureEdit.TOOLS (0 Blur, 1 Freehand, 2 Highlighter, 3 Arrow, 4 Rectangle,
+        //  5 Comment, 6 Crop, 7 QR code).
+        let TOOL_BLUR  = 0
+        let TOOL_ARROW = 3
+        let TOOL_RECT  = 4
+        let TOOL_CROP  = 6
+        let TOOL_QR    = 7
+        let TOOL_MOVE  = -1
+        let HANDLE_RADIUS = 7                         // handles of the picked element
+        let tone = pick(captureEditColor, COLOR_RED, COLOR_YELLOW, COLOR_GREEN, COLOR_BLUE, COLOR_WHITE)
+        //  Size (captureEditSize): 0 = 100 %, 1 = 75 %, 2 = 50 %, 3 = 25 %.
+        let SIZE_COUNT = 4
+        let SIZE_3 = 3
+        let SIZE_WIDTH = 96
+        //  Toolbar, over the preview, at the top.
+        let TOOLBAR_IN   = SPACE_MEDIUM                       // from the edge of the preview to the bar background, and from the background to its content
+        let TOOLBAR_WIDTH    = CAPTURE_PREVIEW_WIDTH - 2 * TOOLBAR_IN
+        let TOOLBAR_HEIGHT    = CTL_HEIGHT + 2 * TOOLBAR_IN
+        let TOOL_FREE  = 1
+        let TOOL_HIGHLIGHT  = 2
+        let TOOL_NOTE  = 5
+        //  Opacity of the highlighter of bin/capture (widths: Widget/Capture.plm).
+        let MARK_ALPHA = 40%
+        let liveWidth = pick(captureEditWidth, STROKE_WIDTH_0, STROKE_WIDTH_1, STROKE_WIDTH_2) * captureEditScale
+        let liveMarkWidth = pick(captureEditWidth, MARK_WIDTH_0, MARK_WIDTH_1, MARK_WIDTH_2) * captureEditScale
+        let stroke1Tone = pick(captureEditStroke1Tone, COLOR_RED, COLOR_YELLOW, COLOR_GREEN, COLOR_BLUE, COLOR_WHITE)
+        let stroke2Tone = pick(captureEditStroke2Tone, COLOR_RED, COLOR_YELLOW, COLOR_GREEN, COLOR_BLUE, COLOR_WHITE)
+        let stroke3Tone = pick(captureEditStroke3Tone, COLOR_RED, COLOR_YELLOW, COLOR_GREEN, COLOR_BLUE, COLOR_WHITE)
+        let stroke4Tone = pick(captureEditStroke4Tone, COLOR_RED, COLOR_YELLOW, COLOR_GREEN, COLOR_BLUE, COLOR_WHITE)
+        let stroke5Tone = pick(captureEditStroke5Tone, COLOR_RED, COLOR_YELLOW, COLOR_GREEN, COLOR_BLUE, COLOR_WHITE)
+        let stroke6Tone = pick(captureEditStroke6Tone, COLOR_RED, COLOR_YELLOW, COLOR_GREEN, COLOR_BLUE, COLOR_WHITE)
+        let stroke7Tone = pick(captureEditStroke7Tone, COLOR_RED, COLOR_YELLOW, COLOR_GREEN, COLOR_BLUE, COLOR_WHITE)
+        let stroke8Tone = pick(captureEditStroke8Tone, COLOR_RED, COLOR_YELLOW, COLOR_GREEN, COLOR_BLUE, COLOR_WHITE)
+        //  Bubble of the comment being typed (background: NOTE_BACKGROUND, NOTE_ALPHA of Widget/Capture.plm).
+        let NOTE_SIZE = 18                            // read at load (upstream/docs/11-language-reference.md:687)
+        let NOTE_WIDTH    = 320
+        let NOTE_HEIGHT    = 36
+        let NOTE_IN   = 10                            // from the edge of the bubble to the text
+        let NOTE_LINE = 1.3                           // line height of an `input`, without `line_height` (upstream/src/scene.rs:1844)
+        //  Running operation (preview), in the chosen color.
+        let EDIT_DASH  = 8                       // dashed frame (Blur, QR): stroke…
+        let EDIT_SPACE = 6                       // …gap…
+        let EDIT_DASHES_HORIZONTAL = ceil(CAPTURE_PREVIEW_WIDTH / (EDIT_DASH + EDIT_SPACE))   // …strokes top and bottom (at most: EW)…
+        let EDIT_DASHES_VERTICAL = ceil(CAPTURE_PREVIEW_HEIGHT / (EDIT_DASH + EDIT_SPACE))   // …and on the sides (at most: EH)
+        //  Image frame in the preview: the running drawing is kept within it, like the render.
+        let frameX = captureEditFrameX
+        let frameY = captureEditFrameY
+        let frameWidth = captureEditFrameWidth
+        let frameHeight = captureEditFrameHeight
+        let x0 = clamp(captureEditX0, frameX, frameX + frameWidth)
+        let y0 = clamp(captureEditY0, frameY, frameY + frameHeight)
+        let x1 = clamp(captureEditX1, frameX, frameX + frameWidth)
+        let y1 = clamp(captureEditY1, frameY, frameY + frameHeight)
+        let liveRectX = min(x0, x1)
+        let liveRectY = min(y0, y1)
+        let liveRectWidth = abs(x1 - x0)
+        let liveRectHeight = abs(y1 - y0)
+        let live = isCaptureEditLive and not isCaptureEditHeld   // released already shown: not redrawn
+        let tool = captureEditTool
+        //  Crop: outside of the frame darkened; during the drag, the running frame.
+        let cropLive = live and tool == TOOL_CROP
+        let cropX = if(cropLive, liveRectX, captureEditCropX)
+        let cropY = if(cropLive, liveRectY, captureEditCropY)
+        let cropWidth = if(cropLive, liveRectWidth, captureEditCropWidth)
+        let cropHeight = if(cropLive, liveRectHeight, captureEditCropHeight)
+        //  Trash, restyle button and bubble of the picked element (frame captureEditPickedX/py/pw/ph).
+        let SEL_GAP = HANDLE_RADIUS + 2               // from the frame to the button, handles cleared
+        let SEL_TOP = TOOLBAR_IN + TOOLBAR_HEIGHT               // the buttons do not cover the toolbar
+        let selRight = captureEditPickedX + captureEditPickedWidth
+        let selBottom = captureEditPickedY + captureEditPickedHeight
+        let trashX = clamp(selRight - CTL_HEIGHT, 0, CAPTURE_PREVIEW_WIDTH - CTL_HEIGHT)
+        let trashUp = captureEditPickedY - SEL_GAP - CTL_HEIGHT
+        let trashY = clamp(if(trashUp < SEL_TOP, captureEditPickedY + SEL_GAP, trashUp), SEL_TOP, CAPTURE_PREVIEW_HEIGHT - CTL_HEIGHT)
+        let under = selBottom + SEL_GAP
+        let over = captureEditPickedY - SEL_GAP - CTL_HEIGHT
+        let editY = clamp(if(under + CTL_HEIGHT > CAPTURE_PREVIEW_HEIGHT, if(over < SEL_TOP, selBottom - SEL_GAP - CTL_HEIGHT, over), under), SEL_TOP, CAPTURE_PREVIEW_HEIGHT - CTL_HEIGHT)
+        let editMid = clamp(captureEditPickedX + (captureEditPickedWidth - CTL_HEIGHT) / 2, 0, CAPTURE_PREVIEW_WIDTH - CTL_HEIGHT)
+        let editBeside = if(trashX >= CTL_HEIGHT + SEL_GAP, trashX - CTL_HEIGHT - SEL_GAP, trashX + CTL_HEIGHT + SEL_GAP)
+        let editX = if(abs(editY - trashY) < CTL_HEIGHT and abs(editMid - trashX) < CTL_HEIGHT + SEL_GAP, editBeside, editMid)
+        let SWATCH_BUBBLE_WIDTH = 5 * SWATCH_HIT + 2 * SPACE_SMALL    // 5 colors, then the 3 widths below
+        let SWATCH_BUBBLE_HEIGHT = 2 * SWATCH_HIT + 2 * SPACE_SMALL
+        let swatchBubbleX = clamp(editX + (CTL_HEIGHT - SWATCH_BUBBLE_WIDTH) / 2, 0, CAPTURE_PREVIEW_WIDTH - SWATCH_BUBBLE_WIDTH)
+        let swatchBubbleUnder = editY + CTL_HEIGHT + SPACE_EXTRA_SMALL
+        let swatchBubbleY = clamp(if(swatchBubbleUnder + SWATCH_BUBBLE_HEIGHT > CAPTURE_PREVIEW_HEIGHT, editY - SPACE_EXTRA_SMALL - SWATCH_BUBBLE_HEIGHT, swatchBubbleUnder), SEL_TOP, CAPTURE_PREVIEW_HEIGHT - SWATCH_BUBBLE_HEIGHT)
+        //  Floating Save and Copy block, over the preview, bottom right (inset and height of the bar).
+        let FLOAT_BAR_WIDTH = 2 * BUTTON_WIDTH + GAP + 2 * TOOLBAR_IN
+
+        column pg_capture_edit { at: PAGE_X, PAGE_Y
+            group { move: EDIT_X, 0
+                Page("EDIT IMAGE", navigateBack, w: CAPTURE_PREVIEW_WIDTH, isPinned: true) {
+                    group { size: CAPTURE_PREVIEW_WIDTH, CAPTURE_PREVIEW_HEIGHT
+                        //  The original, under the draft: its image is already read when an area has to show it.
+                        image captureEditOriginal { at: 0, 0; size: CAPTURE_PREVIEW_WIDTH, CAPTURE_PREVIEW_HEIGHT }
+                        box { from: 0, 0; size: CAPTURE_PREVIEW_WIDTH, CAPTURE_PREVIEW_HEIGHT; corner: RADIUS_CARD; color: PREVIEW_DARK; opacity: ALPHA_DIM }
+                        //  1280 × 720 cell: the engine centers the image in it at its proportions, i.e. the frame captureEditFrameX/fy/fw/fh.
+                        image captureEditImage { at: 0, 0; size: CAPTURE_PREVIEW_WIDTH, CAPTURE_PREVIEW_HEIGHT }
+                        //  Element moved or deleted that the shown draft still displays: the original on top.
+                        for h in captureEditHoles {
+                            group {
+                                clip box { from: h.x, h.y; size: h.w, h.h }
+                                image captureEditOriginal { at: 0, 0; size: CAPTURE_PREVIEW_WIDTH, CAPTURE_PREVIEW_HEIGHT }
+                            }
+                        }
+                        //  Released rectangles and arrows, not yet in the shown draft: under the blurs placed after them…
+                        group {
+                            clip box { from: frameX, frameY; size: frameWidth, frameHeight }
+                            for s in captureEditShapes {
+                                group { show: s.isUnder
+                                    PendingShape(s, captureEditScale)
+                                }
+                            }
+                        }
+                        //  Blurs not yet in the draft (and the one being dragged): the same image, blurred, clipped to the area.
+                        for b in captureEditBlurs {
+                            group {
+                                clip box { from: b.x, b.y; size: b.w, b.h }
+                                group { blur: captureEditBlurRadius
+                                    image captureEditImage { at: 0, 0; size: CAPTURE_PREVIEW_WIDTH, CAPTURE_PREVIEW_HEIGHT }
+                                }
+                            }
+                        }
+                        group { show: isCaptureEditCrop or cropLive
+                            box { from: 0, 0; size: CAPTURE_PREVIEW_WIDTH, cropY; color: PREVIEW_DARK; opacity: ALPHA_SOFT }
+                            box { from: 0, cropY + cropHeight; size: CAPTURE_PREVIEW_WIDTH, CAPTURE_PREVIEW_HEIGHT - cropY - cropHeight; color: PREVIEW_DARK; opacity: ALPHA_SOFT }
+                            box { from: 0, cropY; size: cropX, cropHeight; color: PREVIEW_DARK; opacity: ALPHA_SOFT }
+                            box { from: cropX + cropWidth, cropY; size: CAPTURE_PREVIEW_WIDTH - cropX - cropWidth, cropHeight; color: PREVIEW_DARK; opacity: ALPHA_SOFT }
+                            box { from: cropX, cropY; size: cropWidth, cropHeight; stroke: EDGE_WIDTH; color: ink }
+                        }
+                        //  … and on top otherwise.
+                        group {
+                            clip box { from: frameX, frameY; size: frameWidth, frameHeight }
+                            for s in captureEditShapes {
+                                group { show: not s.isUnder
+                                    PendingShape(s, captureEditScale)
+                                }
+                            }
+                        }
+                        //  Released strokes, not yet in the shown draft.
+                        group {
+                            clip box { from: frameX, frameY; size: frameWidth, frameHeight }
+                            path { stroke: if(isCaptureEditStroke1Marked, pick(captureEditStroke1Width, MARK_WIDTH_0, MARK_WIDTH_1, MARK_WIDTH_2), pick(captureEditStroke1Width, STROKE_WIDTH_0, STROKE_WIDTH_1, STROKE_WIDTH_2)) * captureEditScale; color: stroke1Tone; opacity: if(isCaptureEditStroke1Marked, MARK_ALPHA, 1)
+                                for q in captureEditStroke1 { line clamp(q.x, frameX, frameX + frameWidth), clamp(q.y, frameY, frameY + frameHeight) } }
+                            path { stroke: if(isCaptureEditStroke2Marked, pick(captureEditStroke2Width, MARK_WIDTH_0, MARK_WIDTH_1, MARK_WIDTH_2), pick(captureEditStroke2Width, STROKE_WIDTH_0, STROKE_WIDTH_1, STROKE_WIDTH_2)) * captureEditScale; color: stroke2Tone; opacity: if(isCaptureEditStroke2Marked, MARK_ALPHA, 1)
+                                for q in captureEditStroke2 { line clamp(q.x, frameX, frameX + frameWidth), clamp(q.y, frameY, frameY + frameHeight) } }
+                            path { stroke: if(isCaptureEditStroke3Marked, pick(captureEditStroke3Width, MARK_WIDTH_0, MARK_WIDTH_1, MARK_WIDTH_2), pick(captureEditStroke3Width, STROKE_WIDTH_0, STROKE_WIDTH_1, STROKE_WIDTH_2)) * captureEditScale; color: stroke3Tone; opacity: if(isCaptureEditStroke3Marked, MARK_ALPHA, 1)
+                                for q in captureEditStroke3 { line clamp(q.x, frameX, frameX + frameWidth), clamp(q.y, frameY, frameY + frameHeight) } }
+                            path { stroke: if(isCaptureEditStroke4Marked, pick(captureEditStroke4Width, MARK_WIDTH_0, MARK_WIDTH_1, MARK_WIDTH_2), pick(captureEditStroke4Width, STROKE_WIDTH_0, STROKE_WIDTH_1, STROKE_WIDTH_2)) * captureEditScale; color: stroke4Tone; opacity: if(isCaptureEditStroke4Marked, MARK_ALPHA, 1)
+                                for q in captureEditStroke4 { line clamp(q.x, frameX, frameX + frameWidth), clamp(q.y, frameY, frameY + frameHeight) } }
+                            path { stroke: if(isCaptureEditStroke5Marked, pick(captureEditStroke5Width, MARK_WIDTH_0, MARK_WIDTH_1, MARK_WIDTH_2), pick(captureEditStroke5Width, STROKE_WIDTH_0, STROKE_WIDTH_1, STROKE_WIDTH_2)) * captureEditScale; color: stroke5Tone; opacity: if(isCaptureEditStroke5Marked, MARK_ALPHA, 1)
+                                for q in captureEditStroke5 { line clamp(q.x, frameX, frameX + frameWidth), clamp(q.y, frameY, frameY + frameHeight) } }
+                            path { stroke: if(isCaptureEditStroke6Marked, pick(captureEditStroke6Width, MARK_WIDTH_0, MARK_WIDTH_1, MARK_WIDTH_2), pick(captureEditStroke6Width, STROKE_WIDTH_0, STROKE_WIDTH_1, STROKE_WIDTH_2)) * captureEditScale; color: stroke6Tone; opacity: if(isCaptureEditStroke6Marked, MARK_ALPHA, 1)
+                                for q in captureEditStroke6 { line clamp(q.x, frameX, frameX + frameWidth), clamp(q.y, frameY, frameY + frameHeight) } }
+                            path { stroke: if(isCaptureEditStroke7Marked, pick(captureEditStroke7Width, MARK_WIDTH_0, MARK_WIDTH_1, MARK_WIDTH_2), pick(captureEditStroke7Width, STROKE_WIDTH_0, STROKE_WIDTH_1, STROKE_WIDTH_2)) * captureEditScale; color: stroke7Tone; opacity: if(isCaptureEditStroke7Marked, MARK_ALPHA, 1)
+                                for q in captureEditStroke7 { line clamp(q.x, frameX, frameX + frameWidth), clamp(q.y, frameY, frameY + frameHeight) } }
+                            path { stroke: if(isCaptureEditStroke8Marked, pick(captureEditStroke8Width, MARK_WIDTH_0, MARK_WIDTH_1, MARK_WIDTH_2), pick(captureEditStroke8Width, STROKE_WIDTH_0, STROKE_WIDTH_1, STROKE_WIDTH_2)) * captureEditScale; color: stroke8Tone; opacity: if(isCaptureEditStroke8Marked, MARK_ALPHA, 1)
+                                for q in captureEditStroke8 { line clamp(q.x, frameX, frameX + frameWidth), clamp(q.y, frameY, frameY + frameHeight) } }
+                        }
+                        //  Moved comments: the bubble of bin/capture, in image pixels then at preview scale.
+                        for n in captureEditTexts {
+                            group { move: n.x, n.y
+                                //  NoteBubble is at medium size: the small and large ones are scaled.
+                                let textScale = pick(n.width, TEXT_POINTS_0, TEXT_POINTS_1, TEXT_POINTS_2) / TEXT_POINTS_1 * captureEditScale
+                                group { scale: textScale, textScale
+                                    NoteBubble(n.t, pick(n.tone, COLOR_RED, COLOR_YELLOW, COLOR_GREEN, COLOR_BLUE, COLOR_WHITE))
+                                }
+                            }
+                        }
+                        group { show: live
+                            clip box { from: frameX, frameY; size: frameWidth, frameHeight }
+                            group { show: tool == TOOL_FREE or tool == TOOL_HIGHLIGHT
+                                path { stroke: if(tool == TOOL_HIGHLIGHT, liveMarkWidth, liveWidth); color: tone; opacity: if(tool == TOOL_HIGHLIGHT, MARK_ALPHA, 1)
+                                    for q in captureEditPts { line clamp(q.x, frameX, frameX + frameWidth), clamp(q.y, frameY, frameY + frameHeight) } }
+                            }
+                            group { show: tool == TOOL_RECT or tool == TOOL_ARROW
+                                EditShape(x0, y0, x1, y1, tool == TOOL_ARROW, tone, liveWidth)
+                            }
+                            group { move: liveRectX, liveRectY; show: tool == TOOL_BLUR or tool == TOOL_QR
+                                DashedFrame(liveRectWidth, liveRectHeight, lit: 1, corner: 0, n: EDIT_DASHES_HORIZONTAL, nv: EDIT_DASHES_VERTICAL, dash: EDIT_DASH, space: EDIT_SPACE,
+                                            veil: 0, mark: tone)
+                            }
+                        }
+                        //  Picked element: dashed frame and handles.
+                        group { show: isCaptureEditPicked
+                            group { move: captureEditPickedX, captureEditPickedY
+                                DashedFrame(captureEditPickedWidth, captureEditPickedHeight, lit: 1, corner: 0, n: EDIT_DASHES_HORIZONTAL, nv: EDIT_DASHES_VERTICAL,
+                                            dash: EDIT_DASH, space: EDIT_SPACE, veil: 0, mark: ink)
+                            }
+                            for textScale in captureEditHandles { ellipse { at: textScale.x, textScale.y; radius: HANDLE_RADIUS; color: ink } }
+                        }
+                        //  Drag: preview coordinates (the zone is at its origin; rules in menu.plm).
+                        zone box captureEditHit { from: 0, 0; size: CAPTURE_PREVIEW_WIDTH, CAPTURE_PREVIEW_HEIGHT; cursor: crosshair; label: "Image" }
+                        //  Comment being typed, at the clicked point (brought back into the preview).
+                        group { move: min(captureEditTypingX, CAPTURE_PREVIEW_WIDTH - NOTE_WIDTH), min(captureEditTypingY, CAPTURE_PREVIEW_HEIGHT - NOTE_HEIGHT); show: isCaptureEditTyping
+                            box { from: 0, 0; size: NOTE_WIDTH, NOTE_HEIGHT; corner: RADIUS_CARD; color: NOTE_BACKGROUND; opacity: NOTE_ALPHA }
+                            zone box captureEditNoteZone { from: 0, 0; size: NOTE_WIDTH, NOTE_HEIGHT; corner: RADIUS_CARD; active: isCaptureEditTyping }
+                            input captureEditNote { at: NOTE_IN, (NOTE_HEIGHT - NOTE_SIZE * NOTE_LINE) / 2; width: NOTE_WIDTH - 2 * NOTE_IN; size: NOTE_SIZE; weight: WEIGHT_BOLD
+                                                      color: tone; family: Theme.font; placeholder: "Comment"; selection: ring; label: "Comment" }
+                        }
+                        group { move: TOOLBAR_IN, TOOLBAR_IN
+                            FloatPlate(TOOLBAR_WIDTH, TOOLBAR_HEIGHT)
+                            group { move: TOOLBAR_IN, TOOLBAR_IN
+                                Toolbar(w: TOOLBAR_WIDTH - 2 * TOOLBAR_IN) {
+                                    row { gap: SPACE_SMALL
+                                        EditTool(Icons.move, "MOVE", captureEditTool, TOOL_MOVE, tool == TOOL_MOVE)
+                                        EditTool(Icons.blur, "BLUR", captureEditTool, TOOL_BLUR, tool == TOOL_BLUR)
+                                        EditTool(Icons.freehand, "FREEHAND", captureEditTool, TOOL_FREE, tool == TOOL_FREE)
+                                        EditTool(Icons.highlighter, "HIGHLIGHTER", captureEditTool, TOOL_HIGHLIGHT, tool == TOOL_HIGHLIGHT)
+                                        EditTool(Icons.arrow, "ARROW", captureEditTool, TOOL_ARROW, tool == TOOL_ARROW)
+                                        EditTool(Icons.rectangle, "RECTANGLE", captureEditTool, TOOL_RECT, tool == TOOL_RECT)
+                                        EditTool(Icons.comment, "COMMENT", captureEditTool, TOOL_NOTE, tool == TOOL_NOTE)
+                                        EditTool(Icons.crop, "CROP", captureEditTool, TOOL_CROP, tool == TOOL_CROP)
+                                        EditTool(Icons.qrcode, "QR CODE", captureEditTool, TOOL_QR, tool == TOOL_QR)
+                                    }
+                                    ColorRow(captureEditColor, captureEditColor)
+                                    WidthRow(captureEditWidth, captureEditWidth)
+                                    Select(captureSizeName, isCaptureSizeOpen, captureSizeMenu, SIZE_COUNT, w: SIZE_WIDTH) {
+                                        SelectItem("100 %", captureEditSize == 0, captureEditSize, 0, w: SIZE_WIDTH)
+                                        SelectItem("75 %", captureEditSize == 1, captureEditSize, 1, w: SIZE_WIDTH)
+                                        SelectItem("50 %", captureEditSize == 2, captureEditSize, 2, w: SIZE_WIDTH)
+                                        SelectItem("25 %", captureEditSize == SIZE_3, captureEditSize, SIZE_3, w: SIZE_WIDTH)
+                                    }
+                                    after {
+                                        IconButton(Icons.undo, captureEditUndo, isEnabled: captureEditOps > 0)
+                                    }
+                                }
+                            }
+                        }
+                        //  Picked element: trash against the top right corner of its frame (inside the frame if there is no
+                        //  room above, under the bar), restyle button centered below (above if it touches the bottom),
+                        //  beside the trash if they overlap; both kept within the preview, under the toolbar.
+                        group { show: isCaptureEditPicked
+                            group { move: trashX, trashY
+                                FloatPlate(CTL_HEIGHT, CTL_HEIGHT)
+                                DangerButton(captureEditDelete)
+                            }
+                        }
+                        group { show: isCaptureEditStylable
+                            group { move: editX, editY
+                                FloatPlate(CTL_HEIGHT, CTL_HEIGHT)
+                                ActIcon(Icons.brush, captureEditBubble, w: CTL_HEIGHT, glyph: ICON_SMALL, isChosen: isCaptureEditBubbleOn)
+                            }
+                        }
+                        //  Above the drawings, the handles, the trash and the brush; under the restyle bubble.
+                        group { move: CAPTURE_PREVIEW_WIDTH - TOOLBAR_IN - FLOAT_BAR_WIDTH, CAPTURE_PREVIEW_HEIGHT - TOOLBAR_IN - TOOLBAR_HEIGHT
+                            FloatPlate(FLOAT_BAR_WIDTH, TOOLBAR_HEIGHT)
+                            row { at: TOOLBAR_IN, TOOLBAR_IN; gap: GAP
+                                Button("SAVE", captureEditSave, tone: green, fg: background, mark: captureSaveMark)
+                                Button("COPY", captureEditCopy, mark: captureCopyMark)
+                            }
+                        }
+                        group { show: isCaptureEditBubbleOn
+                            group { move: swatchBubbleX, swatchBubbleY
+                                FloatPlate(SWATCH_BUBBLE_WIDTH, SWATCH_BUBBLE_HEIGHT)
+                                ColorRow(captureEditPickColor, captureEditRetint) { move: SPACE_SMALL, SPACE_SMALL }
+                                //  Three widths; for a comment, three text sizes (growing "A").
+                                group { show: not isCaptureEditPickText
+                                    WidthRow(captureEditPickWidth, captureEditRewidth) { move: SPACE_SMALL + SWATCH_HIT, SPACE_SMALL + SWATCH_HIT }
+                                }
+                                row { at: SPACE_SMALL + SWATCH_HIT, SPACE_SMALL + SWATCH_HIT; gap: 0; show: isCaptureEditPickText
+                                    TextSizeDot(TEXT_POINTS_0, captureEditPickWidth == 0, captureEditRewidth, arg: 0)
+                                    TextSizeDot(TEXT_POINTS_1, captureEditPickWidth == 1, captureEditRewidth, arg: 1)
+                                    TextSizeDot(TEXT_POINTS_2, captureEditPickWidth == 2, captureEditRewidth, arg: 2)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

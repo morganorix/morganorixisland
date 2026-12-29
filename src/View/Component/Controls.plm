@@ -1,0 +1,541 @@
+// Generic controls: buttons, switch, slider, drop-down list, accordion, field,
+// element card, section that scans, chip, drop zone. Everything through parameters.
+
+import "../Theme/Tokens.plm"
+import "../Theme/Icons.plm"
+import "../Theme/Type.plm"
+import "../Theme/Motion.plm"
+import "Surfaces.plm"
+import "Waiting.plm"
+
+library Controls {
+    //  Parts of the controls.
+    let SCAN_WIDTH = 118            // scan button of a section that scans
+    let SCAN_HEIGHT = 22
+    let SCAN_ICON_X = 14        // center of its icon…
+    let SCAN_TEXT_X = 30        // …and start of its label
+    let SONAR_RADIUS_START = 6            // waves: start radius…
+    let SONAR_REACH = 40        // …and what they gain before fading
+    let GROW_PAD = 10           // ActIcon `grow`: label margin on each side
+    let CHOSEN_SEEN = 0.01      // ActIcon `isChosen`: above this, the green frame is drawn
+    let DOT_SIZE = 7
+    let CHIP_PAD = SPACE_EXTRA_SMALL        // padding of a chip
+    let CLOSE_ALPHA = 60%           // ✕ of a card, of a bubble, at rest
+    let FIELD_PAD = SPACE_LARGE        // from the edge of a field to its text
+    let FIELD_LINE = 1.3        // line height of an `input` (set by the engine)
+    let FIELD_TEXT_HEIGHT = FONT_SIZE_INPUT * FIELD_LINE   // height of a typed line: centers the text in its frame
+    let FIELD_RIM_WIDTH = 2         // outline of the active field
+    let FIELD_BUTTON_IN = 6        // FieldButton: inset of the button in the field
+    let OCTET_PAD = SPACE_SMALL        // IpBoxes: from the edge of a box to its text…
+    let OCTET_WIDTH = FONT_SIZE_INPUT * 2 + 2 * OCTET_PAD   // …a box: 3 digits (≈ 0.6 × the input size each) and its margins
+    let OCTET_DOT_WIDTH = SPACE_EXTRA_LARGE     // …the dot between two boxes
+    let OCTETS = 4              // boxes of an IPv4 address…
+    let OCTET_DOTS = OCTETS - 1 // …and dots that separate them
+    let OCTET_STEP = OCTET_WIDTH + OCTET_DOT_WIDTH       // step from one box to the next
+    let SELECT_WIDTH = 170          // drop-down list (Select)…
+    let SELECT_ROWS = 5         // …choices visible before it scrolls…
+    let SELECT_TAIL = 30        // …room of ⌄ to the right of the value
+    let SELECT_WAIT = 0.7          // …width of the bar of an awaited value, as a share of its room…
+    let SELECT_RISE = 6            // …from which the value then rises
+    let SELECT_TURN = 180deg    // ⌄ flipped once unfolded
+    let ACT_TINT = 0.55         // background of a hovered action button: share of its tone (`tone`)
+    let POWER_RADIUS = 0.19          // drawn ⏻ (PowerMark): radius of the circle, in button widths…
+    let POWER_WIDTH = 1.6           // …stroke thickness…
+    let POWER_GAP = 90deg       // …opening at the top of the circle…
+    let POWER_TOP = 1.3         // …top of the stroke, in radii above the center…
+    let POWER_FOOT = 0.2        // …and its foot
+    let POWER_DROP = 2.5        // descent of the stroke on hover
+    let OPT_HEIGHT = 30              // one choice (SelectItem)
+    let KNOB_RADIUS = 6              // …its knob…
+    let SWITCH_WIDTH = 44           // default switch (Toggle: page header, SwitchRow)…
+    let SWITCH_HEIGHT = 24
+    let SWITCH_KNOB = 9         // …its knob
+    let KNOB_STRETCH = 0.035    // stretch of the knob with its speed (Squash)
+    let KNOB_WALL = 1           // squash against the edge, per unit of overshoot
+    let DROP_HEIGHT = 56             // drop zone (DropZone)…
+    let DROP_DASHES = 30        // …top and bottom dashes…
+    let DROP_SIDE = 4           // …and side dashes
+    let FOLD_WIDTH = 120            // accordion button (Fold): label + ⌄
+    let STATE_ON   = 1             // states of an element (Entry, network rows): active,
+    let STATE_BUSY = 2             // busy,
+    let STATE_OFF  = 3             // unavailable
+
+    //  Frame of an input field. The `input` stays in the scene (its text is a state of the
+    //  scene, that a component does not receive): placed in this frame at FIELD_PAD from the edge, top at
+    //  `h / 2 - FIELD_TEXT_HEIGHT / 2`. Sunk, bordered background; `isLit` (the field being typed in): its outline
+    //  goes from `line` to amber and thickens in bubble gum.
+    //  Bubble on contact (Press): swells on hover, squashes when it takes focus (`isLit`).
+    component Field(w: number, h: number = CTL_HEIGHT, isLit: bool = false) {
+        prop progress = 0 ~gum                                 // outline: thickens in bubble gum…
+        follow progress = if(isLit, 1, 0)
+        prop progressBack = 0 ~settle                         // …and comes back without bounce
+        follow progressBack = if(isLit, 1, 0)
+        prop jab = 0 ~instant                           // press: the engine does not report it for an `input`,
+        follow jab = if(isLit, 1, 0)                      // it is the focus taking (`isLit`) that squashes
+        prop jabBack = 0 ~settle                       // the frame, while settle catches up with instant
+        follow jabBack = if(isLit, 1, 0)
+        let progressShown = max(0, if(isLit, progress, min(progress, progressBack)))
+        size: w, h
+        Press(hit.hover, max(0, jab - jabBack), w / 2, h / 2) {
+            box { from: 0, 0; size: w, h; corner: RADIUS_CTL; color: well }
+            box { from: 0, 0; size: w, h; corner: RADIUS_CTL; stroke: 1 + (FIELD_RIM_WIDTH - 1) * progressShown
+                  color: mix(line, amber, progressBack) }
+        }
+        zone box hit { from: 0, 0; size: w, h; corner: RADIUS_CTL }   // hover only: the `input`, placed after, keeps the press
+    }
+
+    //  An IPv4 address in 4 boxes `[xxx].[xxx].[xxx].[xxx]`: four Field separated by three dots. `focus`: index
+    //  of the box being typed in (scene fact, 1 … n); `first`: index of the box before the 1st of
+    //  this address (box k is `first + k`). Its `input`s: see IpRow.
+    component IpBoxes(focus: number, first: number) {
+        size: OCTETS * OCTET_WIDTH + OCTET_DOTS * OCTET_DOT_WIDTH, CTL_HEIGHT
+        repeat k in 0..OCTETS {
+            group { move: k * OCTET_STEP, 0
+                Field(OCTET_WIDTH, isLit: focus == first + k + 1)
+            }
+        }
+        repeat k in 0..OCTET_DOTS {
+            Body(".", tone: dim, x: k * OCTET_STEP + OCTET_WIDTH + OCTET_DOT_WIDTH / 2, y: CTL_HEIGHT / 2, ax: ALPHA_MID, ay: ALPHA_MID)
+        }
+    }
+
+    //  Invisible gauge of a field: its width is the one of the typed text (`value`), or of its example (`hint`) while
+    //  it is empty. The page names it (`column g { FieldGauge(…) }`) and shifts its `input` by `g.width` to
+    //  center the text: the engine does not align the text of an `input`.
+    component FieldGauge(value: text, hint: text) {
+        size: if(gv.width > 0, gv.width, gh.width), 0
+        column gv { Txt(value, FONT_SIZE_INPUT, fade: 0) }
+        column gh { Txt(hint, FONT_SIZE_INPUT, fade: 0) }
+    }
+
+    //  An address box (IpRow): its gauge and its `input` (the text `value` is the one of the scene, which the
+    //  logic reads) at box `k` (0 … OCTETS - 1). The press announces its index `first + k + 1` via `press`, Enter says `submit`:
+    //  the scene knows which box has the cursor, the component writes no state.
+    component Octet(value: text, hint: text, k: number, title: text, first: number, press: event, submit: event) {
+        let textWidth = OCTET_WIDTH - 2 * OCTET_PAD                    // width of the text of a box
+        let shift = max(0, textWidth / 2 - g.width / 2)            // centers the typed text in the box
+        column g { FieldGauge(value, hint) }
+        input value { at: k * OCTET_STEP + OCTET_PAD + shift, CTL_HEIGHT / 2 - FIELD_TEXT_HEIGHT / 2; width: textWidth - shift; size: FONT_SIZE_INPUT; color: ink; family: Theme.font
+                      placeholder: hint; selection: ring; label: title }
+        on press value { emit press(first + k + 1) }
+        on submit value { emit submit }
+    }
+
+    //  A typed IPv4 address: IpBoxes and its 4 `input` `a`…`d` (scene texts), with examples `ha`…`hd`.
+    //  `first`: index of the box before the 1st; `press(index)`: press in a box; `submit`: Enter.
+    component IpRow(focus: number, first: number, a: text, b: text, c: text, d: text, ha: text, hb: text, hc: text, hd: text, title: text, press: event, submit: event) {
+        size: OCTETS * OCTET_WIDTH + OCTET_DOTS * OCTET_DOT_WIDTH, CTL_HEIGHT
+        IpBoxes(focus, first)
+        Octet(a, ha, 0, title, first, press, submit)
+        Octet(b, hb, 1, title, first, press, submit)
+        Octet(c, hc, 2, title, first, press, submit)
+        Octet(d, hd, OCTETS - 1, title, first, press, submit)
+    }
+
+    //  Drop-down list: the value and ⌄ in a field; `toggle` opens or closes it. Open,
+    //  the field itself unfolds (Motion.Unfold) and reveals the choices (slot: some
+    //  SelectItem, `rows` in total); beyond SELECT_ROWS, the list scrolls (wheel, drag).
+    //  The slot does not pass from one component to another: the list is placed here, clipped at the
+    //  height the unfolding reaches (`fold.height`), and ⌄ turns with it. `toggle(arg)`:
+    //  the index of the list, when there is one per row. While `isWaiting`, a bar stands for the value and the
+    //  list does not open; its light runs while `isSeen`.
+    component Select(value: text, isOpened: bool, toggle: event, rows: number, w: number = SELECT_WIDTH, arg: number = 0,
+                     isWaiting: bool = false, isSeen: bool = true) {
+        let listHeight = min(rows, SELECT_ROWS) * OPT_HEIGHT
+        let shownHeight = max(fold.height - CTL_HEIGHT, 0)
+        let openFraction = clamp(shownHeight / max(listHeight, 1), 0, 1)
+        prop pop = 0 ~gum
+        size: w, fold.height
+        column fold { at: 0, 0
+            Unfold(isOpened, w, CTL_HEIGHT, CTL_HEIGHT + listHeight, card2, green, corner: RADIUS_CTL, shouldBounce: true)
+        }
+        Pop(pop, w / 2, CTL_HEIGHT / 2) {
+            box { from: 0, 0; size: w, CTL_HEIGHT; corner: RADIUS_CTL; color: hover; opacity: hit.hover * ALPHA_FULL }
+        }
+        prop arrival = 1 ~glide
+        follow arrival = if(isWaiting, 0, 1)
+        group { move: FIELD_PAD, (CTL_HEIGHT - WAIT_LINE) / 2; show: isWaiting
+            WaitBar((w - FIELD_PAD - SELECT_TAIL) * SELECT_WAIT, WAIT_LINE, isWaiting, isLit: isSeen, delay: WAIT_DELAY)
+        }
+        group { move: 0, SELECT_RISE * (1 - arrival); opacity: arrival; show: not isWaiting
+            Body(value, tone: ink, x: FIELD_PAD, y: CTL_HEIGHT / 2, ay: ALPHA_MID, w: w - FIELD_PAD - SELECT_TAIL)
+        }
+        group {
+            pivot: w - ICON_X, CTL_HEIGHT / 2
+            rotate: openFraction * SELECT_TURN
+            Glyph(Icons.chevronDown, x: w - ICON_X, y: CTL_HEIGHT / 2, ax: ALPHA_MID, ay: ALPHA_MID)
+        }
+        zone box hit { from: 0, 0; size: w, CTL_HEIGHT; corner: RADIUS_CTL; cursor: pointer; label: value; active: not isWaiting }
+        on enter hit { impulse pop POP_KICK }
+        on press hit { emit toggle(arg) }
+        column list { at: 0, CTL_HEIGHT; view: w, shownHeight; show: shownHeight > 1; children }
+    }
+
+    //  Choice of a Select: hover, check that blooms (Motion.Bloom) and green label when `on`;
+    //  `pick(arg)` chooses it. `face`: the font of the label (font list: each in its own).
+    component SelectItem(label: text, isOn: bool, pick: event, arg: number = 0, w: number = SELECT_WIDTH, face: text = Theme.font) {
+        let centerY = OPT_HEIGHT / 2
+        size: w, OPT_HEIGHT
+        box { from: SPACE_EXTRA_SMALL, 0; size: w - 2 * SPACE_EXTRA_SMALL, OPT_HEIGHT; corner: RADIUS_CTL; color: hover; opacity: hit.hover * ALPHA_FULL }
+        Body(label, tone: if(isOn, green, ink), x: FIELD_PAD, y: centerY, ay: ALPHA_MID, typeFamily: face)
+        Bloom(isOn, w - ICON_X, centerY, from: 0.5) {
+            Glyph(Icons.check, tone: green, x: w - ICON_X, y: centerY, ax: ALPHA_MID, ay: ALPHA_MID)
+        }
+        zone box hit { from: 0, 0; size: w, OPT_HEIGHT; cursor: if(isOn, default, pointer); label: label }
+        on press hit { emit pick(arg) }
+    }
+
+    let MARK_OK = 1             // Button(mark:): the action succeeded (green ✓)…
+    let MARK_FAIL = 2           // … or failed (red ✕); 0: the label
+    //  Button with a label. Hover: the background makes a bubble gum bubble (Motion.Pop), the label does not move.
+    //  `mark` (MARK_OK, MARK_FAIL): the label fades and a green ✓ or a red ✕ blooms in its place (✓: the background bubbles).
+    component Button(label: text, press: event, w: number = BUTTON_WIDTH, tone: color = card2, fg: color = ink, isEnabled: bool = true, arg: number = 0,
+                  mark: number = 0, isPerson: bool = false) {
+        prop pop = 0 ~gum
+        prop said = 1 ~settle                                   // the label, hidden while a mark replaces it
+        follow said = if(mark == 0, 1, 0)
+        size: w, CTL_HEIGHT
+        Pop(pop, w / 2, CTL_HEIGHT / 2) {
+            ActFace(w, CTL_HEIGHT, max(hit.hover, own.hover), max(hit.pressed, own.pressed), isEnabled: isEnabled, tone: tone, base: tone)
+        }
+        Label(label, tone: if(isEnabled, fg, offInk), x: w / 2, y: CTL_HEIGHT / 2, ax: ALPHA_MID, ay: ALPHA_MID, fade: said)
+        Bloom(mark == MARK_OK, w / 2, CTL_HEIGHT / 2) {
+            Glyph(Icons.check, tone: green, x: w / 2, y: CTL_HEIGHT / 2, ax: ALPHA_MID, ay: ALPHA_MID)
+        }
+        Bloom(mark == MARK_FAIL, w / 2, CTL_HEIGHT / 2) {
+            Glyph(Icons.close, tone: red, x: w / 2, y: CTL_HEIGHT / 2, ax: ALPHA_MID, ay: ALPHA_MID)
+        }
+        zone box hit { from: 0, 0; size: w, CTL_HEIGHT; corner: RADIUS_CTL; cursor: if(isEnabled, pointer, default); active: isEnabled and not isPerson }
+        //  `isPerson`: instead, a zone reserved for a person's hand (`agent: no`), e.g. "VALIDER" a password.
+        zone box own { from: 0, 0; size: w, CTL_HEIGHT; corner: RADIUS_CTL; cursor: pointer; label: label; agent: no; active: isEnabled and isPerson }
+        on enter hit { impulse pop POP_KICK }
+        on enter own { impulse pop POP_KICK }
+        on change mark while mark == MARK_OK { impulse pop POP_STATE_KICK }   // ✓ arriving: the background bubbles
+        on press hit { emit press(arg) }
+        on press own { emit press(arg) }
+    }
+
+    //  Icon-only button (trash, ✕, refresh). `isRound`: round (shortest side); `rest`: background opacity at rest.
+    component IconButton(icon: text, press: event, w: number = CTL_HEIGHT, h: number = CTL_HEIGHT, tone: color = card2, fg: color = ink, glyph: number = ICON_MEDIUM, isEnabled: bool = true, arg: number = 0,
+                      isRound: bool = false, rest: number = ALPHA_SOFT, isPerson: bool = false) {
+        prop pop = 0 ~gum
+        let corner = if(isRound, min(w, h) / 2, RADIUS_CTL)
+        size: w, h
+        // pleamar-lint: allow repeated-sequence -- the bubble takes the whole face of its part, and each part draws its own
+        Pop(pop, w / 2, h / 2) {
+            ActFace(w, h, max(hit.hover, own.hover), max(hit.pressed, own.pressed), isEnabled: isEnabled, tone: tone, base: tone, rest: rest, lift: ALPHA_GHOST, sink: 0, off: ALPHA_GHOST, corner: corner)
+        }
+        Glyph(icon, sz: glyph, tone: if(isEnabled, fg, offInk), x: w / 2, y: h / 2, ax: ALPHA_MID, ay: ALPHA_MID, fade: if(isEnabled, ALPHA_REST, ALPHA_FULL), typeFamily: Theme.mono)
+        zone box hit { from: 0, 0; size: w, h; corner: corner; cursor: if(isEnabled, pointer, default); active: isEnabled and not isPerson }
+        //  `isPerson`: like Button, a zone reserved for a person's hand (`agent: no`).
+        zone box own { from: 0, 0; size: w, h; corner: corner; cursor: pointer; agent: no; active: isEnabled and isPerson }
+        on enter hit { impulse pop POP_KICK }
+        on enter own { impulse pop POP_KICK }
+        on press hit { emit press(arg) }
+        on press own { emit press(arg) }
+    }
+
+    //  Field with a built-in button: a Field `w` × `h` and, inside on the right, an IconButton (`icon`, press(arg); `isPerson`
+    //  like Button). The slot (e.g. dots) sits left of the button, centered on the row. The `input` stays
+    //  in the scene, placed like for Field, over `w - h - FIELD_PAD` at most. `isEnabled` false: greyed, inert.
+    //  `glyph`, `rest`: icon size and background opacity of the button at rest (those of IconButton).
+    component FieldButton(icon: text, press: event, w: number, h: number = CTL_HEIGHT, isLit: bool = false, isEnabled: bool = true,
+                       arg: number = 0, isPerson: bool = false, glyph: number = ICON_SMALL, rest: number = ALPHA_SOFT) {
+        let innerHeight = h - 2 * FIELD_BUTTON_IN
+        let buttonX = w - FIELD_BUTTON_IN - innerHeight
+        size: w, h
+        group { opacity: if(isEnabled, ALPHA_FULL, ALPHA_GHOST)
+            Field(w, h, isLit: isLit)
+            row { at: buttonX - SPACE_MEDIUM, h / 2; anchor: right middle; gap: SPACE_EXTRA_SMALL; align: center
+                children
+            }
+        }
+        IconButton(icon, press, w: innerHeight, h: innerHeight, glyph: glyph, isEnabled: isEnabled, arg: arg, isPerson: isPerson, rest: rest) { move: buttonX, FIELD_BUTTON_IN }
+    }
+
+    //  Background of an action button ("ACTUALISER", session…): only place for its shape and opacities.
+    //  `tone`: color taken on hover (color code of an action: red power off, amber restart…); `base`: color at rest.
+    //  Opacities: `rest` at rest, `+ lift` on hover, `- sink` on press, `off` disabled.
+    component ActFace(w: number, h: number, hover: number, pressed: number, isLive: bool = false, isEnabled: bool = true, tone: color = card2,
+                      base: color = card2, rest: number = ALPHA_REST, lift: number = ALPHA_STEP, sink: number = ALPHA_STEP, off: number = ALPHA_OFF, corner: number = RADIUS_CTL) {
+        box { from: 0, 0; size: w, h; corner: corner; color: if(isLive, green, mix(base, tone, hover * ACT_TINT)); opacity: if(isLive, ALPHA_GHOST, if(isEnabled, rest + hover * lift - pressed * sink, off)) }
+    }
+
+    //  drawn ⏻ (IEC 60417-5009): circle open at the top and stroke, sharp at any scale.
+    //  `close` (0..1) closes the opening (hold); `sag` (0..1) makes the stroke go down (hover).
+    component PowerMark(w: number, close: number = 0, sag: number = 0, tone: color = ink) {
+        prop sink = 0 ~gum  // pleamar-lint: allow bounce-return -- hover
+        follow sink = sag
+        let center = w / 2
+        let markRadius = w * POWER_RADIUS
+        let fall = sink * POWER_DROP
+        size: w, w
+        arc { at: center, center; radius: markRadius; span: MIME_FULL - POWER_GAP * (1 - clamp(close, 0, 1)); rotate: MIME_FULL / 2; width: POWER_WIDTH; color: tone }
+        line { from: center, center - markRadius * POWER_TOP + fall; to: center, center - markRadius * POWER_FOOT + fall; width: POWER_WIDTH; color: tone }
+    }
+
+    //  Icon-only action button: the ScanSection button without a label.
+    //  `tone`: color on hover; `mime`: the icon mimes its action on hover (Motion.Mime);
+    //  `isPower`: drawn ⏻ (PowerMark) instead of `icon`; `isEnabled` false: inert, background off, grey icon and label (`offInk`); `isHeld`: one must keep pressing
+    //  600 ms, the button fills with `tone` (released before: it empties, nothing starts).
+    //  `label`: text after the icon, the button widens by `lw` (same height: battery of the home page);
+    //  `isLabelInk`: label in `ink` when the icon has another color (`fore`): red ■, light "ARRÊTER".
+    //  `isDot`: a red dot (Icons.record), smaller, placed at the center of the icon.
+    //  `grow`: label revealed left of the icon: on hover the button lengthens to the left (right edge fixed) by the
+    //  width of the text, on gum (bounce on opening and closing), the label is clipped in the background; the zone follows the button.
+    //  `isChosen`: green frame (chosen mode, like ModeCard `on`).
+    component ActIcon(icon: text, press: event, w: number = SCAN_HEIGHT, glyph: number = ICON_MEDIUM, arg: number = 0,
+                      tone: color = card2, mime: number = MIME_NONE, isPower: bool = false, isHeld: bool = false, isEnabled: bool = true,
+                      label: text = "", lw: number = 0, fore: color = ink, kick: number = 0, isLabelInk: bool = false, isDot: bool = false, grow: text = "", isChosen: bool = false) {
+        prop up = 0 ~charge
+        follow up = if(isHeld, hit.pressed, 0)
+        prop upBack = 0 ~settle
+        follow upBack = if(isHeld, hit.pressed, 0)
+        let held = if(hit.pressed > 0.5, up, min(up, upBack))
+        prop pop = 0 ~gum  // pleamar-lint: allow bounce-return -- hover
+        prop ext = 0 ~gum  // pleamar-lint: allow bounce-return -- lengthening
+        follow ext = hit.hover
+        prop chosenBack = 0 ~settle
+        follow chosenBack = if(isChosen, 1, 0)
+        column gm { Body(grow, fade: 0) }
+        let reach = if(gm.width > 0, gm.width + 2 * GROW_PAD, 0)    // width gained on the left
+        let more = reach * max(0, ext)
+        size: w + lw, w
+        Pop(pop, (w + lw - more) / 2, w / 2) {
+            group {
+                move: -more, 0
+                ActFace(w + lw + more, w, hit.hover, hit.pressed, isEnabled: isEnabled, tone: tone)
+                Charge(held, w + lw + more, w, tone, RADIUS_CTL)
+                box { from: 0, 0; size: w + lw + more, w; corner: RADIUS_CTL; stroke: EDGE_WIDTH; color: green; opacity: chosenBack * ALPHA_FULL; show: chosenBack > CHOSEN_SEEN }
+            }
+        }
+        group {
+            clip box { from: -more, 0; size: w + lw + more, w; corner: RADIUS_CTL }
+            Body(grow, tone: ink, x: GROW_PAD - reach, y: w / 2, ay: ALPHA_MID) { show: reach > 0 }
+        }
+        PowerMark(w, close: held, sag: hit.hover, tone: if(isEnabled, ink, offInk)) { show: isPower }
+        Mime(mime, hit.hover, w / 2, w / 2) {
+            Glyph(icon, sz: glyph, tone: if(isEnabled, fore, offInk), x: w / 2, y: w / 2, ax: ALPHA_MID, ay: ALPHA_MID)
+            show: not isPower
+        }
+        // pleamar-lint: allow repeated-sequence -- an icon beside a text: button, drop area, bell of the bar and file name each place and colour theirs
+        Glyph(Icons.record, sz: DOT_SIZE, tone: red, x: w / 2, y: w / 2, ax: ALPHA_MID, ay: ALPHA_MID) { show: isDot }
+        Body(label, tone: if(not isEnabled, offInk, if(isLabelInk, ink, fore)), x: w, y: w / 2, ay: ALPHA_MID) { show: lw > 0 }
+        zone box hit { from: -more, 0; size: w + lw + more, w; corner: RADIUS_CTL; cursor: if(isEnabled, pointer, default); active: isEnabled }
+        on enter hit { impulse pop POP_KICK }
+        on change kick { impulse pop POP_STATE_KICK }             // `kick` changing (caller's state): bubble stronger than on hover
+        on press hit while not isHeld { emit press(arg) }
+        on hold hit for 600ms while isHeld { emit press(arg) }      // hold duration: literal (the language), `charge` spring tuned to it
+    }
+
+    //  Chip: WPA2/3, SPLIT, CASQUE. `hasBackground` false: no background (ChipButton places its own, which bounces); `fill`: background color.
+    component Chip(label: text, tone: color = green, hasBackground: bool = true, fill: color = chipBackground) {
+        size: face.width, face.height
+        box { from: 0, 0; size: face.width, face.height; corner: RADIUS_CHIP; color: fill; show: hasBackground }
+        row face { padding: CHIP_PAD
+            Tag(label, tone: tone)
+        }
+    }
+
+    //  Clickable chip (players of the Player card): Chip whose background alone bounces on hover
+    //  (Motion.Pop); emits press(arg). `fill`: background color; `isRound`: pill shaped (round ends,
+    //  the text moves in as much); `isEnabled` false: inert, no hover (state chip).
+    component ChipButton(label: text, press: event, tone: color = green, arg: number = 0, fill: color = chipBackground, isRound: bool = false, isEnabled: bool = true) {
+        prop pop = 0 ~gum
+        let chipPad = if(isRound, face.height / 2 - CHIP_PAD, 0)
+        let chipWidth = face.width + 2 * chipPad
+        let corner = if(isRound, face.height / 2, RADIUS_CHIP)
+        size: chipWidth, face.height
+        Pop(pop, chipWidth / 2, face.height / 2) {
+            box { from: 0, 0; size: chipWidth, face.height; corner: corner; color: fill }
+        }
+        row face { at: chipPad, 0; Chip(label, tone: tone, hasBackground: false) }
+        zone box hit { from: 0, 0; size: chipWidth, face.height; corner: corner; cursor: if(isEnabled, pointer, default); label: label; active: isEnabled }
+        on enter hit { impulse pop POP_KICK }
+        on press hit { emit press(arg) }
+    }
+
+    //  Section that scans (networks, devices in range): on the right, an "icon + label" button
+    //  (`icon` and `idle` at rest, by default refresh and "REFRESH"; `busy` during the scan); during `isLive`, the icon emits waves and
+    //  a glow sweeps the rule.
+    component ScanSection(title: text, press: event, isLive: bool, busy: text, isEnabled: bool = true, w: number = PAGE_WIDTH,
+                          icon: text = Icons.refresh, idle: text = "REFRESH") {
+        prop pop = 0 ~gum
+        size: w, SECTION_HEIGHT
+        Section(title, w: w) {
+            group {
+                size: SCAN_WIDTH, SCAN_HEIGHT
+                Pop(pop, SCAN_WIDTH / 2, SCAN_HEIGHT / 2) {    // hover: the background bubbles, the content does not move
+                    ActFace(SCAN_WIDTH, SCAN_HEIGHT, hit.hover, hit.pressed, isLive: isLive, isEnabled: isEnabled)
+                }
+                group {     // the waves stay in the button
+                    clip box { from: 0, 0; size: SCAN_WIDTH, SCAN_HEIGHT; corner: RADIUS_CTL }
+                    Sonar(isLive, SCAN_ICON_X, SCAN_HEIGHT / 2, green, r0: SONAR_RADIUS_START, reach: SONAR_REACH)
+                }
+                Glyph(icon, sz: ICON_MEDIUM, tone: if(isLive, green, if(isEnabled, ink, offInk)), x: SCAN_ICON_X, y: SCAN_HEIGHT / 2, ax: ALPHA_MID, ay: ALPHA_MID)
+                Label(idle, tone: if(isEnabled, ink, offInk), x: SCAN_TEXT_X, y: SCAN_HEIGHT / 2, ay: ALPHA_MID, fade: if(isLive, 0, ALPHA_FULL))
+                Label(busy, tone: green, x: SCAN_TEXT_X, y: SCAN_HEIGHT / 2, ay: ALPHA_MID, fade: if(isLive, ALPHA_FULL, 0))
+            }
+        }
+        Sweep(isLive, w, SECTION_RULE, green)
+        //  Zone outside the slot: a zone placed in a slot belongs to Section.
+        zone box hit { from: w - SCAN_WIDTH, SECTION_MID - SCAN_HEIGHT / 2; size: SCAN_WIDTH, SCAN_HEIGHT; corner: RADIUS_CTL; cursor: if(isEnabled, pointer, default); label: idle; active: isEnabled }
+        on enter hit { impulse pop POP_KICK }
+        on press hit { emit press(0) }
+    }
+
+    //  Card of an element (network, device, profile…). Slots: `tail` (top right:
+    //  icon, button), `chips` (2nd row on the left), `tools` (2nd row on the right: trash);
+    //  the content (detail) comes below. `isToolsRow: false` removes the 2nd row.
+    component Entry(title: text, sub: text, state: number = 0, w: number = PAGE_WIDTH, isToolsRow: bool = true, lit: number = 0) {
+        let toolsHeight = if(isToolsRow, CTL_HEIGHT + SPACE_SMALL, 0)
+        let detailHeight = detail.height + min(detail.height, SPACE_MEDIUM)     // the gap grows with an unfolding detail
+        let entryHeight = HEAD_HEIGHT + toolsHeight + detailHeight + SPACE_SMALL
+        size: w, entryHeight
+        box { from: 0, 0; size: w, entryHeight; corner: RADIUS_CARD; color: mix(card, card2, lit) }
+        //  State: STATE_ON → green border, STATE_BUSY → amber, STATE_OFF → dim title.
+        box { from: 0, 0; size: w, entryHeight; corner: RADIUS_CARD; stroke: EDGE_WIDTH; color: if(state == STATE_BUSY, amber, green); opacity: if(state == STATE_ON or state == STATE_BUSY, ALPHA_SOFT, 0) }
+        //  Title and subtitle: the room the right row (`tail`) leaves them.
+        let titleWidth = max(w - tail_row.width - CARD_IN - CARD_EDGE - SPACE_LARGE, TITLE_MIN)
+        TwoLines(title, sub, x: CARD_IN, w: titleWidth, tone: if(state == STATE_OFF, dim, ink), subTone: if(state == STATE_BUSY, amber, dim))
+        row tail_row { at: w - CARD_EDGE, HEAD_HEIGHT / 2; anchor: right middle; gap: SPACE_LARGE; align: center; children tail }
+        group {
+            show: isToolsRow
+            row { at: SPACE_LARGE, HEAD_HEIGHT + CTL_HEIGHT / 2; anchor: left middle; gap: SPACE_SMALL; align: center; children chips }
+            row { at: w - CARD_EDGE, HEAD_HEIGHT + CTL_HEIGHT / 2; anchor: right middle; gap: SPACE_SMALL; align: center; children tools }
+        }
+        column detail { at: CARD_EDGE, HEAD_HEIGHT + toolsHeight; gap: 0; children }
+    }
+
+    //  Switch that carries an index: `press(arg)` (the pleamar:ui Switch emits nothing).
+    //  The knob slides in bubble gum (gum), both ways, and stretches with
+    //  its speed (Squash); the color follows without bounce (settle). w/h/knob: size (SWITCH_* by default; TOGGLE_WIDTH/TOGGLE_HEIGHT/KNOB_RADIUS: small, in a list row).
+    //  `isFaded`: greyed like `isEnabled: false`, but still clickable ("Par défaut" of the only output: the click explains why).
+    //  `isWaiting`: a grey bar of the same size stands for the switch (WaitBar), inert; its light runs while `isSeen`.
+    //  A switch that can wait also says `waitCount: 1` (a constant: no bar is built for the others, engine cost).
+    component Toggle(isOn: bool, press: event, arg: number = 0, accent: color = green, isEnabled: bool = true, w: number = SWITCH_WIDTH, h: number = SWITCH_HEIGHT, knob: number = SWITCH_KNOB,
+                     isFaded: bool = false, isWaiting: bool = false, isSeen: bool = true, waitCount: number = 0) {
+        let trackRadius = h / 2
+        prop position = 0 ~gum
+        follow position = if(isOn, 1, 0)
+        prop positionBack = 0 ~settle
+        follow positionBack = if(isOn, 1, 0)
+        let progressIn = clamp(position, 0, 1)                     // the overshoot of the bounce…
+        let over = abs(position - progressIn)                      // …squashes the knob against the edge, without getting out
+        let knobX = trackRadius + (w - 2 * trackRadius) * progressIn
+        prop pop = 0 ~gum
+        size: w, h
+        group { show: not (isWaiting and waitCount > 0)
+            Pop(pop, w / 2, trackRadius) {
+                group {
+                    opacity: if(isEnabled and not isFaded, ALPHA_FULL - hit.pressed * ALPHA_STEP, ALPHA_OFF)
+                    box { from: trackRadius, 0; size: w - 2 * trackRadius, h; color: mix(line, accent, positionBack) }
+                    ellipse { at: trackRadius, trackRadius; radius: trackRadius; color: mix(line, accent, positionBack) }
+                    ellipse { at: w - trackRadius, trackRadius; radius: trackRadius; color: mix(line, accent, positionBack) }
+                    Squash(abs(vel(position)), knobX, trackRadius, k: KNOB_STRETCH) {    // stretched in the direction of the slide
+                        group {
+                            pivot: knobX, trackRadius
+                            scale: 1 - over * KNOB_WALL, 1 + over * KNOB_WALL
+                            ellipse { at: knobX, trackRadius; radius: knob + hit.hover; color: ink }
+                        }
+                    }
+                }
+            }
+        }
+        repeat n in 0..waitCount {
+            WaitBar(w, h, isWaiting, isLit: isSeen, delay: WAIT_DELAY)
+            //  End of the wait: the switch appears already in its state, without sliding there.
+            on change isWaiting while not isWaiting { position: if(isOn, 1, 0) ~0ms; positionBack: if(isOn, 1, 0) ~0ms }
+        }
+        zone box hit { from: 0, 0; size: w, h; corner: RADIUS_CTL; cursor: if(isEnabled, pointer, default); active: isEnabled and not isWaiting }
+        on enter hit { impulse pop POP_KICK }
+        on press hit { emit press(arg) }
+    }
+
+    //  Slider: a `w` × `h` track that is pressed or dragged to set `value` (0..1); emits
+    //  set(v) at each move. The visual (the drawn track) is placed by the caller in a
+    //  slot; it swells slightly on hover, without bounce; the zone stays outside the scaled
+    //  group. `inset`: margin where the track no longer sets. On press, `grab(arg)` says which one
+    //  before the first set (sliders of a list; alone: an event without effect). `done`: on release
+    //  (player bar: a single seek). `isFixed`: cannot be dragged, without being greyed (player that refuses).
+    component Slider(value: number, set: event, grab: event, label: text, w: number, h: number = CTL_HEIGHT, isEnabled: bool = true,
+                     inset: number = 0, arg: number = 0, done: event = sliderRelease, isFixed: bool = false) {
+        prop progress = 0 ~settle
+        follow progress = if(isFixed, 0, hit.hover)
+        size: w, h
+        group {
+            pivot: w / 2, h / 2
+            scale: 1 + ROW_HOVER * progress, 1 + ROW_HOVER * progress
+            opacity: if(isEnabled, ALPHA_FULL, ALPHA_OFF)
+            children
+        }
+        zone box hit { from: 0, 0; size: w, h; corner: RADIUS_CTL; role: slider; value: value; label: label
+                       cursor: if(not isEnabled, default, if(hit.pressed > 0.5, grabbing, grab)); active: isEnabled and not isFixed }
+        on press hit { emit grab(arg); emit set(clamp((local.x - inset) / (w - 2 * inset), 0, 1)) }
+        on drag hit { emit set(clamp((local.x - inset) / (w - 2 * inset), 0, 1)) }
+        on release hit { emit done(arg) }
+    }
+
+    //  Accordion button: label and ⌄, which flips when `on` (the unfolded content is
+    //  placed by the caller, in a Motion.Unfold). Emits press(arg).
+    component Fold(label: text, isOn: bool, press: event, arg: number = 0, w: number = FOLD_WIDTH) {
+        prop turn = 0 ~gum  // pleamar-lint: allow bounce-return -- toggle
+        follow turn = if(isOn, 1, 0)
+        prop pop = 0 ~gum
+        size: w, CTL_HEIGHT
+        Pop(pop, w / 2, CTL_HEIGHT / 2) {
+            ActFace(w, CTL_HEIGHT, hit.hover, hit.pressed)
+        }
+        Label(label, tone: if(isOn, green, ink), x: FIELD_PAD, y: CTL_HEIGHT / 2, ay: ALPHA_MID)
+        group {
+            pivot: w - ICON_X, CTL_HEIGHT / 2
+            rotate: turn * SELECT_TURN
+            Glyph(Icons.chevronDown, tone: if(isOn, green, dim), x: w - ICON_X, y: CTL_HEIGHT / 2, ax: ALPHA_MID, ay: ALPHA_MID)
+        }
+        zone box hit { from: 0, 0; size: w, CTL_HEIGHT; corner: RADIUS_CTL; cursor: pointer; label: label }
+        on enter hit { impulse pop POP_KICK }
+        on press hit { emit press(arg) }
+    }
+
+    //  File drop zone: dashed frame, icon and label at the center. `hot` (0..1):
+    //  hover; `isOver`: a file is carried above (fact `drag.over`), the frame turns
+    //  green and a glow sweeps it. The zone (click, drop) is placed by the page, on top:
+    //  the engine gives the drop to the hovered zone, under the written name.
+    component DropZone(icon: text, label: text, isOver: bool, hot: number = 0, w: number = PAGE_WIDTH) {
+        let tone = if(isOver, green, mix(line, dim, hot))
+        let dashStepX = (w - 2 * SPACE_MEDIUM) / DROP_DASHES
+        let dashStepY = (DROP_HEIGHT - 2 * SPACE_MEDIUM) / DROP_SIDE
+        let dashWidth = dashStepX / 2
+        let dashHeight = dashStepY / 2
+        size: w, DROP_HEIGHT
+        box { from: 0, 0; size: w, DROP_HEIGHT; corner: RADIUS_CARD; color: if(isOver, chipBackground, card); opacity: if(isOver, ALPHA_FULL, ALPHA_DIM + hot * ALPHA_GHOST) }
+        repeat i in 0..DROP_DASHES {
+            box { from: SPACE_MEDIUM + dashStepX * (i + 0.5) - dashWidth / 2, 0; size: dashWidth, 1; color: tone }
+            box { from: SPACE_MEDIUM + dashStepX * (i + 0.5) - dashWidth / 2, DROP_HEIGHT - 1; size: dashWidth, 1; color: tone }
+        }
+        repeat i in 0..DROP_SIDE {
+            box { from: 0, SPACE_MEDIUM + dashStepY * (i + 0.5) - dashHeight / 2; size: 1, dashHeight; color: tone }
+            box { from: w - 1, SPACE_MEDIUM + dashStepY * (i + 0.5) - dashHeight / 2; size: 1, dashHeight; color: tone }
+        }
+        Sweep(isOver, w, DROP_HEIGHT - 1, green)
+        row { at: w / 2, DROP_HEIGHT / 2; anchor: center middle; gap: SPACE_MEDIUM; align: center
+            Glyph(icon, sz: ICON_LARGE, tone: if(isOver, green, mix(dim, ink, hot)))
+            Body(label, tone: if(isOver, green, mix(dim, ink, hot)))
+        }
+    }
+
+    //  Trash: the session button (ActIcon `isHeld`) with the trash icon, red tone;
+    //  one must keep pressing 600 ms (it fills), released before: nothing is deleted.
+    component DangerButton(press: event, isEnabled: bool = true, arg: number = 0) {
+        size: CTL_HEIGHT, CTL_HEIGHT
+        ActIcon(Icons.trash, press, w: CTL_HEIGHT, glyph: ICON_SMALL, arg: arg, tone: red, isHeld: true, isEnabled: isEnabled)
+    }
+
+    //  Countdown ring around (0, 0): `frac` (1 full → 0 empty) is the time left; it empties
+    //  clockwise from the top, on `ease` (the countdown advances in steps).
+    component CountRing(frac: number) {
+        prop left = 1 ~ease
+        follow left = frac
+        arc { at: 0, 0; radius: RING_RED; span: left * RING_FULL; rotate: RING_FULL / 2 * (2 - left); width: RING_WIDTH; color: ringColor; show: left > ALPHA_EPS }
+    }
+}

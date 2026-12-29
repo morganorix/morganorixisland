@@ -1,0 +1,5 @@
+*.tsv
+*.log
+.luau-types.d.luau
+.pleamar-lint/rules/target/
+.claude/*

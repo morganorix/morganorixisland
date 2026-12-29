@@ -1,0 +1,141 @@
+// Waiting for data: tones, delay, passing light, grey bar for a value, thumbnail, grey shapes for a list.
+
+import "../Theme/Tokens.plm"
+import "../Theme/Icons.plm"
+import "../Theme/Type.plm"
+import "Surfaces.plm"
+
+library Waiting {
+    let WAIT_LIGHT = 170         // half width of the light
+    let WAIT_SPEED = 0.9         // crossings per second: ~1.1 s each
+    let WAIT_SEAM = 1            // overlap of the two halves of the light: no dark line between them
+    let WAIT_LINE = 6            // height of a fake text line
+    let WAIT_MARK = 0.1          // share of `ink` in the fake lines…
+    let WAIT_LIT_MARK = 0.32     // …and in its lines
+    let WAIT_SIGN_MARK = 0.55    // share of `ink` in a picture sign under the light
+    let WAIT_DELAY = 0.15        // seconds: an answer that comes sooner shows no grey…
+    let WAIT_FADE = 0.12         // …which then fades in over these seconds
+    let WAIT_TONE = mix(card2, ink, WAIT_MARK)           // grey of the awaited shapes…
+    let WAIT_LIT_TONE = mix(card2, ink, WAIT_LIT_MARK)   // …and under the light
+    let WAIT_LIT_SIGN = mix(card2, ink, WAIT_SIGN_MARK)  // picture sign of a thumbnail under the light
+
+    //  The soft light that crosses a box (`w` × `h`) while `isOn`, `half` wide on each side of its center. It
+    //  lights what is put in its two slots, one per half: the same content, written twice by the caller (the
+    //  engine places a slot once). It starts again at each `isOn`, its center on the left edge `delay` seconds
+    //  later, when the grey shows.
+    component WaitLight(w: number, h: number, half: number, isOn: bool, delay: number = 0) {
+        let start = half / (w + 2 * half) - delay * WAIT_SPEED   // on the left edge once the grey shows
+        prop phase = 0
+        spin phase by if(isOn, WAIT_SPEED, 0)
+        on change isOn while isOn { phase: 0 ~0ms }
+        let light = 0 - half + (w + 2 * half) * fract(start + phase)
+        size: w, h
+        group { mask: light, 0 to light + half, 0
+            clip box { from: light, 0; size: half, h }
+            children leading
+        }
+        group { mask: light, 0 to light - half, 0
+            clip box { from: light - half, 0; size: half + WAIT_SEAM, h }
+            children trailing
+        }
+    }
+
+    //  What stands for awaited data, during `isWaiting`: it keeps its place at once, shows after `delay` seconds
+    //  in a fade without bounce (0: at once), and leaves at once. `isReplaced`: the children are instead what the
+    //  grey stands for, shown except once the grey shows.
+    component WaitGate(w: number, h: number, isWaiting: bool, delay: number = WAIT_DELAY, isReplaced: bool = false) {
+        prop waited = 0              // seconds waited, stopped once the grey is whole
+        spin waited by if(isWaiting and delay > 0 and waited < delay + WAIT_FADE, 1, 0)
+        on change isWaiting while not isWaiting { waited: 0 ~0ms }
+        size: w, h
+        group { show: if(isReplaced, not isWaiting or waited < delay, isWaiting)
+            opacity: if(delay > 0 and not isReplaced, smooth(delay, delay + WAIT_FADE, waited), 1)
+            children
+        }
+    }
+
+    //  Grey bar (`w` × `h`, rounded by `corner`) with a soft light running over it, during `isOn`; nothing
+    //  otherwise. The light spans twice `half`, `half` being at most the width of the bar. `isLit` false: the
+    //  grey bar alone, nothing moves. `delay`: seconds before it shows (WaitGate).
+    component WaitBar(w: number, h: number, isOn: bool, isLit: bool = true, corner: number = h / 2, delay: number = 0) {
+        size: w, h
+        WaitGate(w, h, isOn, delay: delay) {
+            box { from: 0, 0; size: w, h; corner: corner; color: WAIT_TONE }
+            group { show: isLit
+                WaitLight(w, h, min(WAIT_LIGHT, w), isOn and isLit, delay: delay) {
+                    leading { box { from: 0, 0; size: w, h; corner: corner; color: WAIT_LIT_TONE } }
+                    trailing { box { from: 0, 0; size: w, h; corner: corner; color: WAIT_LIT_TONE } }
+                }
+            }
+        }
+    }
+
+    let WAIT_PICTURE = 22        // size of the picture sign of a thumbnail
+
+    //  Grey thumbnail (`w` × `h`, rounded by `corner`) of an awaited image: a box of `tone` with a picture sign
+    //  `mark` in its center.
+    component WaitThumb(w: number, h: number, tone: color, mark: color, corner: number = RADIUS_CARD) {
+        size: w, h
+        box { from: 0, 0; size: w, h; corner: corner; color: tone }
+        Glyph(Icons.image, sz: WAIT_PICTURE, tone: mark, x: w / 2, y: h / 2, ax: ALPHA_MID, ay: ALPHA_MID)
+    }
+
+    let WAIT_NAME = 90           // fake name, fake state
+    let WAIT_STATE = 150
+    let WAIT_ICON = 8            // radius of a fake icon
+    let WAIT_ROW = 0             // kinds of element: a row (icon, name, small button)…
+    let WAIT_NEAR = 1            // …a card with an icon and a button…
+    let WAIT_CARD = 2            // …a card with a button and a bin…
+    let WAIT_TALL = 3            // …the same with a second line of controls
+    let WAIT_CARDS = 2           // elements of an awaited list of unknown length
+    let WAIT_SLOTS = 4           // …and most elements of a list whose count is kept (Constants.WAIT_COUNT_MAX)
+
+    //  Fake line of text, centered on `y`.
+    component WaitText(x: number, y: number, w: number, tone: color) {
+        box { from: x, y - WAIT_LINE / 2; size: w, WAIT_LINE; corner: WAIT_LINE / 2; color: tone }
+    }
+    //  Fake control (button, field, tab), its top left corner at (`x`, `y`).
+    component WaitControl(x: number, y: number, w: number, tone: color, h: number = CTL_HEIGHT) {
+        box { from: x, y; size: w, h; corner: RADIUS_CTL; color: tone }
+    }
+    //  One awaited element of a list, of height `h`.
+    component WaitItem(kind: number, h: number, tone: color, hasSwitch: bool = false) {
+        let end = PAGE_WIDTH - CARD_EDGE
+        let isCard = kind != WAIT_ROW
+        let hasIcon = kind <= WAIT_NEAR
+        let hasSquare = kind != WAIT_NEAR
+        let textX = if(hasIcon, TEXT_X, CARD_IN)
+        let controlY = (if(kind >= WAIT_CARD, HEAD_HEIGHT, h) - CTL_HEIGHT) / 2
+        box { from: 0, 0; size: PAGE_WIDTH, h; corner: RADIUS_CARD; color: card; show: isCard }
+        ellipse { at: ICON_X, h / 2; radius: WAIT_ICON; color: tone; show: hasIcon }
+        WaitText(textX, if(isCard, HEAD_TITLE_Y, h / 2), WAIT_NAME, tone)
+        WaitText(textX, HEAD_SUB_Y, WAIT_STATE, tone) { show: isCard }
+        WaitControl(end - CTL_HEIGHT, controlY, CTL_HEIGHT, tone) { show: hasSquare }
+        WaitControl(end - BUTTON_WIDTH - if(hasSquare, CTL_HEIGHT + SPACE_LARGE, 0), controlY, BUTTON_WIDTH, tone) { show: isCard }
+        WaitControl(CARD_IN, HEAD_HEIGHT + (CTL_HEIGHT - TOGGLE_HEIGHT) / 2, WAIT_NAME, tone, h: TOGGLE_HEIGHT) { show: kind == WAIT_TALL }
+        box { from: end - TOGGLE_WIDTH, HEAD_HEIGHT + (CTL_HEIGHT - TOGGLE_HEIGHT) / 2; size: TOGGLE_WIDTH, TOGGLE_HEIGHT; corner: TOGGLE_HEIGHT / 2; color: tone; show: kind == WAIT_TALL and hasSwitch }
+    }
+    //  The elements of a WaitList, one under the other (`count`: a constant), `shown` of them visible.
+    component WaitItems(kind: number, count: number, h: number, gap: number, tone: color, lowKind: number, lowH: number, hasSwitch: bool, shown: number) {
+        repeat i in 0..count {
+            group { move: 0, if(i == 0, 0, h + gap + (i - 1) * (lowH + gap)); show: i < shown
+                WaitItem(if(i == 0, kind, lowKind), if(i == 0, h, lowH), tone, hasSwitch: hasSwitch)
+            }
+        }
+    }
+    //  Awaited list, during `isWaiting`: `count` grey elements of one `kind` (WAIT_ROW…WAIT_TALL), of height `h`,
+    //  `gap` apart; the light runs while `isSeen`. The elements after the first may differ (`lowKind`, `lowH`);
+    //  `hasSwitch`: the tall cards carry a switch. `shown` (at most `count`): the elements drawn, if it varies.
+    component WaitList(kind: number, count: number, h: number, isWaiting: bool, isSeen: bool, gap: number = GAP,
+                       lowKind: number = kind, lowH: number = h, hasSwitch: bool = false, shown: number = count) {
+        let all = max(h + (shown - 1) * (lowH + gap), 0)
+        size: PAGE_WIDTH, all
+        WaitGate(PAGE_WIDTH, all, isWaiting) {
+            WaitItems(kind, count, h, gap, WAIT_TONE, lowKind, lowH, hasSwitch, shown)
+            WaitLight(PAGE_WIDTH, all, WAIT_LIGHT, isWaiting and isSeen, delay: WAIT_DELAY) {
+                leading { WaitItems(kind, count, h, gap, WAIT_LIT_TONE, lowKind, lowH, hasSwitch, shown) }
+                trailing { WaitItems(kind, count, h, gap, WAIT_LIT_TONE, lowKind, lowH, hasSwitch, shown) }
+            }
+        }
+    }
+}

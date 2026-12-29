@@ -1,0 +1,28 @@
+part PageIdle {
+    // Screen sleep page: switch and delay of the sleep.
+    page idle "Screen sleep" {
+        let IDLE_LIST_HEIGHT = min(idleList.count, SELECT_ROWS) * OPT_HEIGHT   // = unfolded Select
+        let idleShown = isIdleOn or idleAlive > 0.5
+        column pg_idle { at: PAGE_X, PAGE_Y
+            Page("SCREEN SLEEP", navigateBack) {
+                //  Sleep on: the delay row blooms below; off, it disappears
+                //  (Motion.Vanish, like the Language row). The gap follows the real place of the row.
+                column { gap: if(idleShown, GAP * clamp(idle_row.height / ROW_HEIGHT, 0, 1), 0)
+                    SwitchRow(Icons.monitorOff, "Screen sleep", "Turn the screen off when idle", isIdleOn, idleSwitch)
+                    column idle_row { show: idleShown
+                        Vanish(isIdleOn, PAGE_WIDTH, ROW_HEIGHT + if(isIdleOpen, IDLE_LIST_HEIGHT, 0), card, corner: RADIUS_CARD,
+                              uid: if(isIdleOn, 1, 0), isFresh: isIdleOn) {
+                            whole {
+                                FieldRow(Icons.hourglass, "Delay") {
+                                    Select(idleName, isIdleOpen, idleMenu, idleList.count) {
+                                        for d in idleList { SelectItem(d.name, d.on, setIdle, d.index) }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

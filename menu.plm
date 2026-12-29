@@ -1,0 +1,1527 @@
+// Desktop menu: a pill at the top center that unfolds into a panel.
+//
+// Layers (generic to specific), under src/View/:
+//   Theme/      colors, font, type, radii (Theme), springs + effects (Motion), glyphs (Icons)
+//   Component/  geometry + Page, Plate, Row, Button…: what every page is made of
+//   Widget/     parts owned by one screen, built on the components
+//   Layout/     pieces of this scene (bar, toast)
+//   Page/       one page per file
+// Here: the surface, the shared state, the navigation tree, the geometry.
+// Logic: menu.luau → src/Core/ (base classes), src/Controller/ (one class per feature).
+
+import "src/View/Theme/Tokens.plm"
+import "src/View/Theme/Motion.plm"
+import "src/View/Theme/Drip.plm"
+import "src/View/Theme/Icons.plm"
+import "src/View/Component/Surfaces.plm"
+import "src/View/Component/Controls.plm"
+import "src/View/Component/Rows.plm"
+import "src/View/Component/ContextMenu.plm"
+import "src/View/Component/Graph.plm"
+import "src/View/Widget/Workspaces.plm"
+import "src/View/Widget/Notifications.plm"
+import "src/View/Widget/Search.plm"
+import "src/View/Widget/Theme.plm"
+import "src/View/Widget/Link.plm"
+import "src/View/Widget/Sound.plm"
+import "src/View/Widget/Display.plm"
+import "src/View/Widget/Screens.plm"
+import "src/View/Widget/Battery.plm"
+import "src/View/Widget/NightLight.plm"
+import "src/View/Widget/Apps.plm"
+import "src/View/Widget/Session.plm"
+import "src/View/Widget/Player.plm"
+import "src/View/Widget/Equalizer.plm"
+import "src/View/Widget/Capture.plm"
+import "src/View/Widget/Film.plm"
+import "translations/fr.plm"
+
+scene Menu {
+    surface {
+        size: 1800, 1070            // = Surfaces.SURF_WIDTH, SURF_HEIGHT (literals required here; pleamar-lint compares)
+        anchor: top
+        margin: 4, 0, 0, 0          // = Surfaces.BAR_TOP (literal required)
+        reserve: 38                 // = Surfaces.BAR_HEIGHT: windows leave the band of the pill free (literal required)
+        level: top, overlay while open or isThemeCover   // above the drop that opens the wallpaper
+        keyboard: exclusive while bar or open or (isToastShown and isToastPolkit and not isPolkitOk)   // password request in a toast: same; menu shown: it has the keyboard (arrows, Enter); folded: given back to the windows
+        screens: menuScreen        // main screen only (when duplicating, the mirror shows it everywhere)
+    }
+
+    permissions {
+        run: "bin/net-info", "bin/vpn", "bin/default-apps", "bin/bluetooth-kind", "bin/bluetooth-profile", "bin/bluetooth-avrcp", "bin/session", "bin/keyboard-watch", "bin/screen-idle", "bin/power", "bin/keyboard-input", "bin/keyboard-backlight", "bin/wifi-ip", "bin/player-controls", "bin/player-cover", "bin/bluetooth-mpris", "bin/equalizer", "bin/capture", "bin/voice-bands", "bin/screens", "bin/theme", "bin/auth-tries", "bin/film", "wl-copy", "xdg-open", "fc-list", "hyprctl", "pactl", "hyprsunset", "brightnessctl", "notify-send"
+        services: "files", "files.write", "apps", "apps.launch", "workspaces", "workspaces.focus", "battery", "notifications", "notifications.*", "network", "network.*", "bluetooth", "bluetooth.*", "audio", "audio.*", "brightness", "brightness.*", "media", "media.*", "polkit", "polkit.*", "video", "video.*"
+    }
+
+    // ── shared state ─────────────────────────────────────────────
+    fact open = false                // panel requested
+    fact isPanelDropping = false                // panel unrolling: once the bar is stretched
+    fact isMenuFolded = true           // menu asked closed and both springs at rest (read by Controller/Session)
+    fact isPanelFull = false                // panel reached the bottom: the content blooms
+    fact bar = false                 // pill stretched into a search bar
+    fact by_key = false              // menu opened from the keyboard (Super+Space)
+    fact isPeeked = false              // panel opened by a volume or brightness key (osd.fish)
+    fact nav = -1                    // index of the row picked with the arrows on the shown page (-1: none)
+    fact peekCount = 0                  // key presses received: a burst = a single wait before closing again
+    fact isKeyboardFocused = false                 // the surface has the keyboard (on focus / on blur)
+    fact wsa = 0                     // active workspace (1..5, 0: elsewhere)
+    fact lastWorkspace = 1           // the last active one of the five (porthole)
+    event portholeShow ->            // the screen of the menu has just changed workspace (Controller/Porthole)
+    text portholeFile = ""           // path of the current wallpaper (Controller/Theme)
+    image portholePhoto = from portholeFile, 640, 360   // = PORTHOLE_PHOTO_WIDTH, PORTHOLE_PHOTO_HEIGHT
+    fact hasPortholePhoto = false
+    text hour = ""                   // "14:05"
+    text today = ""                  // "sam. 8 nov."
+    text longDate = ""               // "samedi 8 novembre", written by Clock, shown by the lock screen only
+    text query = ""
+    fact isDoNotDisturb = false                 // do not disturb: no toast
+    fact isToastShown = false
+    fact isToastTimed = false         // the toast has a deadline (the ring of ✕ shows it)
+    fact toastFrac = 1              // time left / set duration (1 full → 0), Notifications.luau
+    fact isToastHold = false          // the mouse is on the toast: the countdown stops
+    fact isToastFocus = false         // a field of the toast has the focus: same
+    fact isToastSecsOpen = false     // durations list unfolded
+    text toastSecsName = ""        // chosen duration, "5 s"
+    model toastSecsList max 7 { name: text; on: bool = false }   // durations (= Constants.TOAST_SECONDS)
+    fact isToastSaved = false         // the toast is for a saved capture file: its two buttons
+    fact toastCount = 1             // notifications of the same type as the toast's
+    fact toastQr = 0                // the toast is for a read QR code: its number (0 no)
+    fact isToastQrLink = false       // … and its text is a link: "OUVRIR LE LIEN"
+    fact isToastPolkit = false        // the toast is for a password request
+    fact toastPolkitCount = 0          // password toasts shown: each new one gives the focus to its field
+    text toast.app = ""
+    text toast.title = ""
+    text toast.body = ""
+    text toast.ago = "now"
+    text notificationsSummary = "none"
+    text languageName = "English"       // shown language, in its own language (Controller/Language)
+    text languageSys = ""               // "System: English": the system language (Controller/Language)
+    text languageSystem = ""            // its code, kept at first start (survives hot reload)
+    fact isLanguageAuto = true            // system language followed (Settings, Controller/Language)
+    fact isLanguageOpen = false           // languages list unfolded
+    model langs max 8 { name: text; on: bool = false }   // list choices, each in its own language
+    text fontName = "Quicksand"     // interface font (Controller/Fonts)
+    fact isFontOpen = false           // fonts list unfolded
+    model fontList max 16 { name: text; on: bool = false }  // menu fonts then system fonts (= FONTS_MAX of Controller/Fonts)
+    text sizeName = "Normal"        // text size (Controller/Fonts)
+    fact isSizeOpen = false           // sizes list unfolded
+    model sizeList max 4 { name: text; on: bool = false }   // sizes (= SIZES of Controller/Fonts)
+
+    event navigateBack
+    event sliderRelease             // default of Slider(done:): release does nothing
+    event navigateTo                     // Enter on the row picked with the arrows (`nav`): it acts like a click
+    event navPoint                  // hover of a numbered row: v ≥ 0 picks it, v < 0 leaves row -1 - v
+    event toNotifications
+    event toApps
+    event toCapture
+    event toBattery                 // battery button on the home page: Battery page, back returns home
+    event toPlayerDeck             // click on the player card of the home page: large player
+    event settingsOpen ->           // open the root menu of Settings (src/Controller/Settings.luau)
+    event settingsNavigate ->             // emit settingsNavigate(i): open row i (0 at the top) of the shown menu
+    event settingsBack ->           // one level up in Settings
+    event appLaunch ->              // emit appLaunch(n of a row of appFavorites or appFolder): launch it (src/Controller/Apps.luau), the panel folds
+    event appStar ->                // emit appStar(n): favorite / not favorite (an 11th is refused, notification)
+    event appFavGrab ->            // emit appFavGrab(n): a favorite of the home page is grabbed (drag and drop, Widget/Apps.plm AppTile)
+    event appFavDrop ->            // emit appFavDrop(slot): dropped on slot 0..9 (taken: swap), -1 outside the grid
+    event appFavAim                // emit appFavAim(slot): slot aimed at while dragging (-1: none), highlighted
+    event soundMapHot ->           // emit soundMapHot(code): hovered end of the sound drawing (Widget/Sound.plm SoundEnd), -code when leaving it
+    event appFavLeft ->            // arrows on the favorites grid, emit appFav…(nav): the logic writes `nav` (src/Controller/Apps.luau)
+    event appFavRight ->
+    event appFavUp ->
+    event appFavDown ->
+    event appFolderOpen ->         // emit appFolderOpen(index of the folder in AppIndex.FOLDERS): its page
+    event appMoveAsk ->            // right click on an app of a folder, emit appMoveAsk(n): the context menu opens at the pointer
+    event appMenuNone              // default of AppRow(on_menu:): never emitted (favorites have no context menu)
+    event appMove ->                // emit appMove(folder index): the aimed app goes there, the menu closes
+    event sessionAct ->             // emit sessionAct(n): 0 power off, 1 restart, 2 sleep, 3 lock (src/Controller/Session.luau), the panel folds
+    event defMenu ->                // emit defMenu(index in defs): open / close the list of a usage
+    event defPick ->                // emit defPick(index in options): pick in the open list
+    event setLanguage ->                // emit setLanguage(index in langs): turns automatic language off (Controller/Language)
+    event flipLanguageAuto ->
+    event languageSwitch                // the "Automatic language" switch: relayed to flipLanguageAuto
+    event languageMenu ->               // open / close the languages list
+    event setFont ->                // emit setFont(index in fontList) (Controller/Fonts)
+    event fontMenu                  // open / close the fonts list
+    event setSize ->                // emit setSize(index in sizeList) (Controller/Fonts)
+    event sizeMenu                  // open / close the sizes list
+    event flipDnd ->
+    //  Polkit agent (src/Controller/Polkit.luau): the menu asks the password for a program that wants to act as root.
+    //  The service is declared so that the engine makes the menu the agent of the session; the logic reads it.
+    service polkit { pending: bool; error: none | wrong }
+    fact polkitNote = 0             // notification number of the current request (0 none)
+    fact isPolkitPending = false      // a request waits for its answer (polkit.pending): the history card follows it
+    fact isPolkitCard = false         // its card is at the top of the Notifications page (kept while it disappears)
+    fact isPolkitOk = false           // the request succeeded: the toast shows it for POLKIT_OK_MS, without a field
+    fact isPolkitWrong = false        // the last answer was wrong: type again
+    text polkitMessage = ""         // what the program asks (polkit.message)
+    text polkitWho = ""             // "Mot de passe de {user}"
+    text polkitUser = ""            // whose password is asked (polkit.user)
+    text polkitAction = ""          // the action asked (polkit.action)
+    fact polkitLeft = 3             // attempts left (bin/auth-tries, Polkit.luau)
+    fact isPolkitLocked = false       // account locked after too many tries (same)…
+    fact polkitLockMin = 0         // …for this many more minutes
+    text polkitAnswer = ""          // field of the history card (emptied on send)
+    fact isPolkitFocus = false        // the field of the card has the focus
+    text toastPolkitAnswer = ""    // field of the toast (emptied on send)
+    event polkitSend ->             // emit polkitSend(0 card | 1 toast): answer with this field
+    event polkitCancel ->
+    event clearAll ->
+    event dismiss ->                 // emit dismiss(index)
+    event noteOpen ->               // emit noteOpen(index)
+    event toastOpen ->
+    event setToastSeconds ->       // emit setToastSeconds(index in toastSecsList): toast duration
+    event toastSecsMenu            // open / close the durations list
+    event toNotificationSettings   // gear of the history
+    event workspaceSwitch ->                      // emit workspaceSwitch(id): go to the workspace
+    event summon                     // Super+Space: opens or folds (pleamar --say menu "emit summon", Bar.plm)
+    event appear                     // menu opened from the keyboard, or alone when a capture arrives (Bar.plm)
+    event vpnReturn                  // file window of the VPN import closed: panel back on its page
+    event peek ->                    // volume, brightness or keyboard key: "emit peek 0|1|2" (bin/media-key, Constants.PEEK)
+    event collapse ->                // fold everything (and empty the search)
+    event menuClosed ->             // panel closed: the logic resets its transient state (Feature:reset)
+    event hitOpen ->                // emit hitOpen(index): open a result
+    //  Per page: <page>Act(index) the action of a saved link, <page>Forget(index) forget it,
+    //  <page>Join(index) the action of a link in range.
+    event wifiAct ->
+    event wifiForget ->
+    event wifiJoin ->
+    event wifiScan ->
+    event wifiInfo ->               // emit wifiInfo(index): unfolds or folds the detail of a card
+    event flipWifi ->
+    event wifiOpen ->               // emit wifiOpen(index): IP/DNS settings of the connected network (Page/WifiNetwork.plm)
+    event wnetIpSwitch             // its switch: relayed to wnetIpFlip (not during a disappearance)
+    event wnetDnsSwitch
+    event wnetIpFlip ->            // "automatic IP" toggled
+    event wnetDnsFlip ->           // "automatic DNS" toggled
+    event wnetPick                  // press in an address box: v = its index (1 … 20), like wnetFocus
+    event wnetIpTyped ->           // Enter in a field of the fixed IP
+    event wnetDnsTyped ->          // Enter in a DNS field
+    event wnetQuit ->               // page back: what is being typed is saved
+    event themePick ->              // Theme page (Controller/Theme): image picked (.index)
+    event themeLocal ->
+    event themeWall ->
+    event themeSearch ->
+    event themeSort ->
+    event themeNext ->
+    event themePrevious ->
+    event themeMode ->
+    event themeVariant ->
+    event themeApply ->
+    event themeCancel ->
+    event passwordSend ->
+    event passwordCancel ->
+    event vpnAct ->
+    event vpnForget ->
+    event vpnScan ->
+    event vpnBoot ->                // emit vpnBoot(index): "at startup" option of a profile
+    event vpnInfo ->                // emit vpnInfo(index): unfolds or folds the detail of a card
+    event flipVpn ->                // VPN master switch
+    event routeEnter ->             // hover of a row of the route map (index)…
+    event routeLeave ->             // …and its exit
+    event bluetoothAct ->
+    event bluetoothForget ->
+    event bluetoothJoin ->
+    event bluetoothScan ->
+    event flipBluetooth ->
+    event bluetoothInfo ->                 // emit bluetoothInfo(index): unfolds or folds the detail of a card
+    event bluetoothPairSend ->            // answer to pairing (typed code, or confirmation)
+    event bluetoothPairCancel ->
+    event bluetoothQuit ->                 // leaving the page: end of the scan
+    event bluetoothOpen ->                 // emit bluetoothOpen(index in bluetoothSaved): sub-page of the device
+    event bluetoothRowEnter ->            // hover of a row of the Bluetooth map (index)…
+    event bluetoothRowLeave ->            // …and its exit
+    event appMute ->                // emit appMute(index in streams): mute / unmute it
+    event appMicrophoneMute ->            // emit appMicrophoneMute(index in streams): mute / unmute its capture
+    event sliderGrab                // Slider grabbed, on its own (no effect)
+    event soundPoll ->                // is an application listening to the microphone?
+    event soundDeviceOpen ->            // emit soundDeviceOpen(index in soundDevices): options of a device (page device)
+    event appOptions ->                // emit appOptions(index in streams): options of an application (page device)
+    event deviceDefault ->             // emit deviceDefault(index in soundDevices): default output and microphone of the system
+    event soundOutPick ->             // emit soundOutPick(index in soundDevices): default output only (the microphone does not change)…
+    event soundInPick ->              // …or default microphone only
+    event deviceMute ->                // emit deviceMute(index in soundDevices): mute / unmute its output…
+    event deviceMicrophoneMute ->            // …or its microphone
+    event deviceVolumeSet ->             // page device: emit deviceVolumeSet(0..1), volume of the open element…
+    event deviceMicrophoneSet ->             // …and of its microphone
+    event deviceFlipMute ->           // page device: mute / unmute the output of the open element…
+    event deviceFlipMicrophone ->            // …or its microphone
+    event deviceOutMenu               // page device (application): list of outputs…
+    event deviceInMenu                // …and of microphones
+    event keyboardBacklightSet ->            // emit keyboardBacklightSet(0..1): keyboard backlight (src/Controller/Keyboard.luau)
+    event keyboardBacklightSeen ->           // emit keyboardBacklightSeen: changed by a key (osd.fish), read again
+    //  Keyboard page (src/Controller/Keyboard.luau): emit keyboard…Set(index in keyboard…List);
+    //  keyboardRepeatRateSet(0..1, slider); the *Menu events open or close their list (scene only).
+    event keyboardLayoutSet ->
+    event keyboardVariantSet ->
+    event keyboardRepeatDelaySet ->
+    event keyboardRepeatRateSet ->
+    event keyboardCapsLockSet ->
+    event keyboardComposeSet ->
+    event keyboardBacklightTimeoutSet ->
+    event keyboardBacklightWakeOnTypingFlip ->
+    event keyboardBacklightWakeOnTouchpadFlip ->
+    event keyboardLayoutMenu
+    event keyboardVariantMenu
+    event keyboardRepeatDelayMenu
+    event keyboardCapsLockMenu
+    event keyboardComposeMenu
+    event keyboardBacklightTimeoutMenu
+    event brightnessSet ->              // emit brightnessSet(0..1): brightness (src/Controller/Display.luau)
+    event brightnessSeen ->             // emit brightnessSeen 0..1: brightness changed by a key (osd.fish), shown without waiting
+    //  Screens section of the Display page (src/Controller/Screens.luau): screensPick(index in screensList);
+    //  screensDrop(i, x, y): screen dropped (top left corner, logical pixels); *Set(index in its list);
+    //  screensLayoutSet(index: extend, duplicate, external only, PC only).
+    event screensPick ->
+    event screensDrop(i, x, y) ->
+    event screensGrab                       // emit screensGrab(index): a screen is dragged (the dashed places are shown)
+    event screensTrackX                    // emit screensTrackX(x), screensTrackY(y): top left corner of the dragged screen in the frame
+    event screensTrackY
+    event screensResSet ->
+    event screensRateSet ->
+    event screensScaleSet ->
+    event screensTurnSet ->
+    event screensLayoutSet ->
+    event screensPrimarySet ->
+    event screensKeep ->
+    event screensCancel ->
+    event screensMenu                      // emit screensMenu(n): open / close list n (1 resolution, 2 refresh rate, 3 scale, 4 orientation)
+    event temperatureSet ->                // emit temperatureSet(0..1): night light temperature (0 warm, 1 cold)
+    event flipNight ->              // night light
+    event nightSwitch               // its switch: relayed to flipNight (not during a disappearance)
+    event nightFromSet ->          // emit nightFromSet(0..1): start of the range, dragged on the arc (5 min step)
+    event nightToSet ->            // emit nightToSet(0..1): end of the range
+    event nightFromTyped ->        // start typed in nightFromIn (Enter)
+    event nightToTyped ->          // end typed in nightToIn
+    event flipIdle ->               // screen sleep
+    event idleSwitch                // its switch: relayed to flipIdle (not during a disappearance)
+    event setIdle ->                // emit setIdle(index in idleList): delay
+    event idleMenu                  // open / close the delays list
+    event setPowerMode ->          // emit setPowerMode(0..2): saver, balanced, performance (src/Controller/Battery.luau)
+    event flipAutoEco ->           // saver on battery
+    event flipBatAlert ->          // low battery alert
+    event flipBatSleep ->          // sleep at 5 %
+    event flipChgLimit ->          // charge limit
+    event setChgLimit ->           // emit setChgLimit(index in chgList): limit
+    event chgSwitch                 // its switch: relayed to flipChgLimit (not during a disappearance)
+    event chgMenu                   // open / close the limits list
+    fact isWifiOn = false
+    fact isWifiScanning = false
+    fact isWifiWaiting = false        // network service not yet heard (src/Core/LinkFeature.luau)
+    fact isBluetoothWaiting = false   // the same for Bluetooth
+    fact isVpnOn = false              // master switch (src/Controller/Vpn.luau)
+    fact isVpnWaiting = false         // profile list not yet received (src/Controller/Vpn.luau)
+    fact vpnWaitCount = 2             // grey cards of that wait, and grey rows of its route map: as many as
+    fact vpnRoutesWaitCount = 2       //   last time (Feature:awaitCounted)
+    fact isVpnScanning = false
+    fact isKeyboardListWaiting = false     // keyboard catalogue not yet read (src/Service/KeyboardInput.luau)
+    fact isKeyboardValuesWaiting = false   // keyboard values not yet read
+    fact isScreensWaiting = false          // screens not yet read (src/Service/ScreenSetup.luau)
+    fact isBatteryWaiting = false          // battery not yet read (src/Controller/Battery.luau)
+    fact isWnetWaiting = false             // settings of the network of the page not yet read (src/Controller/Wifi.luau)
+    fact isSoundWaiting = false            // sound devices not yet read (src/Controller/Sound.luau)
+    fact soundWaitCount = 2           // grey rows of that wait: as many devices as last time
+    // pleamar-lint: allow unused-name -- written by Feature:await of DefaultApps, which builds the name
+    fact isDefaultAppsWaiting = false      // candidates not yet read (src/Controller/DefaultApps.luau)
+    fact isWnetLoaded = false              // …read: its switches can be used
+    fact isVpnAny = false
+    fact isVpnRowOn = false          // vpn.rowInfo: note of the hovered row of the map
+    fact isPinnedOpen = false        // panel kept open: folder window of the captures
+    fact isSoundHeard = true
+    fact soundApps = 0                // sound (src/Controller/Sound.luau): applications present (not counting those disappearing)
+    fact soundMapRows = 0            // sound drawing (Widget/Sound.plm SoundMap): the larger count of sources and outputs
+    fact soundMapMics = 0            // …number of microphones
+    fact soundMapRowsWaitCount = 2   // the same two counts of the drawing last time, for its grey chips while
+    fact soundMapMicsWaitCount = 2   //   the sound is awaited (Feature:awaitCounted)
+    fact soundMapSources = 0         // …number of sources (applications and phones)…
+    fact soundMapOuts = 0            // …and of outputs
+    fact isSoundPassing = false      // …a source is heard
+    fact soundMapHeard = -1          // …rank in soundDevices of the microphone an application listens to, -1 none
+    text soundSummary = ""                   // "42 %" or "Muted": subtitle of Settings
+    model soundDevices max 6 { key: text; name: text; addr: text = ""; isBluetooth: bool = false; hasOut: bool = false; isOutMuted: bool = false
+                           hasIn: bool = false; isInMuted: bool = false
+                           isOutOk: bool = true; isInOk: bool = true
+                           canDef: bool = false; isDef: bool = false; isDefLock: bool = false
+                           isOutPick: bool = false; isOutDef: bool = false; isInDef: bool = false; isSource: bool = false
+                           out_i: number = -1; in_i: number = -1; src_i: number = -1 }   // devices: one row per sound card (ok false: no channel, greyed)
+    model deviceInfo max 1 { keys: text = ""; vals: text = ""; rows: number = 0 }   // page device: Bluetooth sheet (Pairs)
+    model streams max 6 { key: text; uid: number = 0; name: text; level: number = 0; isMuted: bool = false; isPlaying: bool = false; isLeaving: bool = false
+                          microphone_level: number = 1; isMicrophoneMuted: bool = false; isListening: bool = false
+                          out_dev: number = -1; in_dev: number = -1; src_i: number = 0 }
+    service audio.level as vu { level: number }
+    fact brightnessLevel = 0               // brightness (src/Controller/Display.luau) 0..1
+    // Screens (src/Controller/Screens.luau): one per row, place in extend mode (logical pixels, PC screen at 0, 0).
+    model screensList max 4 { name: text; label: text; sub: text = ""; x: number = 0; y: number = 0; w: number = 0; h: number = 0
+        isInternal: bool = false; isPrimary: bool = false; on: bool = false; isLit: bool = true; isMirrored: bool = false
+        uid: number = 0; isLeaving: bool = false }
+    model screensSpots max 12 { x: number = 0; y: number = 0 }   // snap places of the picked screen
+    model screensResList max 32 { name: text; on: bool = false }
+    model screensRateList max 16 { name: text; on: bool = false }
+    model screensScaleList max 4 { name: text; on: bool = false }
+    model screensTurnList max 4 { name: text; on: bool = false }
+    fact screensCount = 0
+    fact screensOpen = 0                   // unfolded list of the Display page (0 none): only one at a time
+    fact isScreensDrag = false               // a screen is dragged in the layout plan (Widget/Screens.plm ScreenCard)
+    fact screensDragIndex = 0                 // its index in screensList
+    fact screensAtX = 0                   // last position sent by the drag (screensTrackX, screensTrackY)
+    fact screensAtY = 0
+    fact screensSel = 0                    // index of the picked screen in screensList
+    fact screensLayout = 0                 // 0 extend, 1 duplicate, 2 external only, 3 PC only
+    fact screensLeft = 0                   // seconds of the "Garder ces réglages ?" safety net (0: none)
+    fact screensNote = 0                   // id of the "Écran branché" notification (0 none)
+    text menuScreen = ""                   // output of the menu screen (Controller/Screens); empty: no screen
+    let SCREEN_MAX = 4
+    let SCREEN_NONE = 99999
+    let planX0 = SCREEN_NONE
+    let planY0 = SCREEN_NONE
+    let planX1 = -SCREEN_NONE
+    let planY1 = -SCREEN_NONE
+    repeat i in 0..SCREEN_MAX {
+        let live = i < screensList.count
+        let atX = if(screensList[i].isMirrored, 0, screensList[i].x)
+        let atY = if(screensList[i].isMirrored, 0, screensList[i].y)
+        planX0 = min(planX0, if(live, atX, SCREEN_NONE))
+        planY0 = min(planY0, if(live, atY, SCREEN_NONE))
+        planX1 = max(planX1, if(live, atX + screensList[i].w, -SCREEN_NONE))
+        planY1 = max(planY1, if(live, atY + screensList[i].h, -SCREEN_NONE))
+    }
+    let planWidth = PAGE_WIDTH - if(screensCount >= 2, CTL_HEIGHT + MODE_COL_PAD, 0)   // part of the frame left of the modes column
+    let planFactor = min(PLAN_FACTOR_MAX, min((planWidth - 2 * PLAN_PAD) / max(planX1 - planX0, 1), (PLAN_HEIGHT - 2 * PLAN_PAD) / max(planY1 - planY0, 1)))
+    let planOffsetX = (planWidth - (planX1 - planX0) * planFactor) / 2 - planX0 * planFactor
+    let planOffsetY = (PLAN_HEIGHT - (planY1 - planY0) * planFactor) / 2 - planY0 * planFactor
+    //  Drag snap: the place of screensSpots closest to the dragged screen (screensAtX, screensAtY);
+    //  screensPull: from 0 (far) to 1 (stuck), within the SCR_SNAP_RADIUS radius; screensNear: its index (-1: none).
+    let snapBest = SCR_FAR
+    let screensSnapX = screensAtX
+    let screensSnapY = screensAtY
+    let SNAP_NEAR = -1
+    repeat i in 0..SCR_SPOTS {
+        let spotX = planOffsetX + screensSpots[i].x * planFactor
+        let spotY = planOffsetY + screensSpots[i].y * planFactor
+        let spotDistance = if(i < screensSpots.count, sqrt((screensAtX - spotX) * (screensAtX - spotX) + (screensAtY - spotY) * (screensAtY - spotY)), SCR_FAR)
+        screensSnapX = if(spotDistance < snapBest, spotX, screensSnapX)
+        screensSnapY = if(spotDistance < snapBest, spotY, screensSnapY)
+        SNAP_NEAR = if(spotDistance < snapBest, i, SNAP_NEAR)
+        snapBest = min(snapBest, spotDistance)
+    }
+    let screensPull = smooth(0, 1, clamp(1 - snapBest / SCR_SNAP_RADIUS, 0, 1))
+    let screensNear = if(isScreensDrag and snapBest < SCR_SNAP_RADIUS, SNAP_NEAR, -1)
+    text screensSelName = "—"
+    text screensSelPort = "—"
+    text screensResName = "—"
+    text screensRateName = "—"
+    text screensScaleName = "—"
+    text screensTurnName = "—"
+    fact isBrightnessOk = false              // backlight present
+    fact isWnetDhcp = true            // page of a wifi network (src/Controller/Wifi.luau): automatic IP
+    fact isWnetDnsAuto = true        // automatic DNS
+    fact isWnetDnsPc = false           // iwd leaves DNS to the PC: a line of information replaces the switch  // pleamar-lint: allow abbreviation-plm -- name set by the task sheet
+    text wnetDnsPc = ""              // the servers the PC uses  // pleamar-lint: allow abbreviation-plm -- name set by the task sheet
+    text wnetName = ""              // network name
+    text wnetAddrFirst = ""            // IP address, 4 boxes (the logic splits it, see IpConfig.spread/feed)
+    text wnetAddrSecond = ""
+    text wnetAddrThird = ""
+    text wnetAddrFourth = ""
+    // mask, gateway, DNS 1 and DNS 2 ("alt": an `input` name carries no digit): same
+    text wnetMaskFirst = ""
+    text wnetMaskSecond = ""
+    text wnetMaskThird = ""
+    text wnetMaskFourth = ""
+    text wnetGatewayFirst = ""
+    text wnetGatewaySecond = ""
+    text wnetGatewayThird = ""
+    text wnetGatewayFourth = ""
+    text wnetDnsFirst = ""
+    text wnetDnsSecond = ""
+    text wnetDnsThird = ""
+    text wnetDnsFourth = ""
+    text wnetAltFirst = ""
+    text wnetAltSecond = ""
+    text wnetAltThird = ""
+    text wnetAltFourth = ""
+    fact wnetFocus = 0              // box being typed in (1 … 20: 4 per row, address … DNS 2), 0 none: its underline lights up
+    fact isWnetAddrBad = false         // row badly filled (the logic, IpConfig.bad): its frame turns red
+    fact isWnetMaskBad = false
+    fact isWnetGatewayBad = false
+    fact isWnetDnsBad = false
+    fact isWnetAltBad = false
+    fact isNightAuto = true           // night light enabled (the switch, kept)
+    fact isNightOn = false            // tint applied: enabled and within the range
+    fact nightTemperature = 0              // its temperature, 0 (warm) .. 1 (cold)
+    fact sunProgress = 0                   // current time, fraction of the day
+    fact nightFrom = 0              // night range, fractions of the day
+    fact nightTo = 0
+    text nightSpan = ""             // "21:00 – 07:00"
+    text nightFromIn = ""          // arc fields: start (evening) and end (morning), "HH:MM"
+    text nightToIn = ""
+    text displaySummary = ""                   // "80 %": subtitle of Display and its › Screen
+    fact isIdleOn = false             // screen sleep enabled (src/Controller/Idle.luau)
+    fact isIdleOpen = false           // delays list unfolded
+    text idleName = ""              // chosen delay, "5 min"
+    text idleSummary = ""                   // "5 min" or "Off": subtitle of Power › Sleep
+    model idleList max 6 { name: text; on: bool = false }   // delays (= DELAYS of Controller/Idle)
+    fact isBatteryPlugged = false              // plugged in (src/Controller/Battery.luau)
+    fact batLevel = 0               // charge 0..100
+    fact power_mode = 1              // shown power mode: 0 saver, 1 balanced, 2 performance
+    fact power_auto_eco = false      // saver on battery
+    fact battery_alert = false       // low battery alert (20 % and 10 %)
+    fact battery_sleep = false       // sleep at 5 %
+    fact isChgLimit = false           // charge limit enabled
+    fact isChgOpen = false            // limits list unfolded
+    fact batRows = 2                // rows of the Power / Health box
+    text batSub = ""                // "Charging · full in 1 h 10"
+    text batUp = ""                 // "on for 9 min"
+    text batPercent = ""                // "99 %"
+    text batKeys = ""               // labels of the box, one per line
+    text batValues = ""               // values of the box, one per line
+    text chgName = ""               // chosen limit, "80 %"
+    text batterySummary = ""                 // "99 % · Balanced": subtitle of Power › Battery
+    model chgList max 4 { name: text; on: bool = false }   // limits 60/70/80/90 % (= LIMITS of Controller/Battery)
+    // the two menu pages of Settings (src/Core/Support/SettingsNav.luau, Page/Settings.plm)
+    text settingsHead = ""
+    text settingsMenu = ""
+    //  Theme page: state published by Controller/Theme (read by Page/Theme.plm).
+    fact pageThemeHeight = 830.7         // measured height of the Theme page before it has said it: then given by the Theme page
+    fact isThemeBuilt = false        // the content of the page is made (its frame hides)
+    fact isThemeBodyShown = false     // the page has arrived on screen
+    event themeBodyShown ->            // said by the content when it has
+    fact themePage = 1              // page of the grid (from 1)
+    fact themeLastPage = 1
+    fact isThemePaging = false        // requested page not yet received
+    fact isThemeWaiting = false      // images of the grid still arriving: waiting cards under them
+    fact isThemeListWaiting = false  // the list of the asked page is awaited (Feature:await)
+    fact isThemeLookWaiting = false  // the current wallpaper is not known yet (Feature:await)
+    fact themeShown = 0              // while waiting: images of the grid already arrived, in reading order
+    fact themeSettled = 0            // while waiting: among them, those back on screen, shown without arriving again
+    fact hasThemePreview = false   // a preview is picked
+    fact themeProgress = 0          // part of the apply done (0 to 1)
+    fact isThemeProgressOn = false   // an apply is running
+    fact isThemeRecolor = false       // colors only (same wallpaper): full bar without closing the menu
+    fact canThemeApply = false     // "APPLIQUER" and "ANNULER" are useful (other image, mode or rank); without it: greyed
+    text themeProgressLabel = "Wallpaper and theme change together"   // "n/3 · step… P %"
+    fact isThemeModeOn = false
+    fact themeVariantNow = 0           // picked tint (index)
+    fact isThemeLocal = false
+    fact isThemeDark = true
+    fact isThemeSort0 = true
+    fact isThemeSort1 = false
+    fact isThemeSort2 = false
+    text themeSource = ""      // tab: local | wallhaven
+    text themeSortNow = ""
+    text themeQuery = ""
+    text themeTyped = ""                // text typed in the search field
+    text themePageLabel = "1 / 1"
+    text themeFile = ""             // path of the preview image
+    text themeFileName = ""        // its file name, without path
+    image theme_shot = from themeFile, 0, 0   // the preview image, loaded from its path
+    text themeFilePrevious = ""        // the previous image, under the tiles (empty at the first pick)
+    image theme_shot_prev = from themeFilePrevious, 0, 0
+    text themeFileNext = ""        // the wallpaper the falling drop brings (Drip.DropLanding)
+    image theme_drop = from themeFileNext, 0, 0
+    fact hasThemePrevious = false      // a previous image is under the tiles
+    fact themeTiles = 0             // counter: each pick restarts the tiles of the preview
+    text themeModeNow = ""
+    fact themePreviewBackgroundRed = 0.5
+    fact themePreviewBackgroundGreen = 0.5
+    fact themePreviewBackgroundBlue = 0.5
+    fact themePreviewCardRed = 0.5
+    fact themePreviewCardGreen = 0.5
+    fact themePreviewCardBlue = 0.5
+    fact themePreviewInkRed = 0.5
+    fact themePreviewInkGreen = 0.5
+    fact themePreviewInkBlue = 0.5
+    fact themePreviewGreenRed = 0.5
+    fact themePreviewGreenGreen = 0.5
+    fact themePreviewGreenBlue = 0.5
+    model themeImages max 24 { n: number; id: text; path: text; thumb: image 150, 90; on: bool = false; res: text; load: number = -1 }   // = ThemeLibrary.PER_PAGE; load: import running (0 to 1), -1 otherwise
+    model themeSwatches max 4 { rank: number; r: number; g: number; b: number; on: bool = false; isEnabled: bool = false; hex: text; name: text }   // = Theme.SWATCHES
+    model settingsRows max 6 { title: text; note: text; icon: number; on: bool = true }
+    text settingsNextHead = ""
+    text settingsNextMenu = ""
+    model settingsNextRows max 6 { title: text; note: text; icon: number; on: bool = true }
+    fact isDeckDirect = false              // large player opened from the home card: header and back to home
+    fact isNotifDirect = false             // notification settings opened from the history: their back returns there
+    fact isBatDirect = false               // Battery page opened from home: its back returns there
+    fact isInTree = false                  // page shown in the Settings tree: back goes through the logic
+    fact isBluetoothOn = false
+    fact isBluetoothScanning = false
+    fact isBluetoothPairOpen = false        // pairing code to type (src/Controller/Bluetooth.luau)
+    fact isBluetoothRowOn = false           // bluetoothMap.rowInfo: note of the hovered row of the map
+    //  Page device (src/View/Page/Device.plm): options of the open element. Sound opens the page and sets
+    //  its name; each controller publishes the facts of its sections, false if it does not know it.
+    text deviceName = ""
+    text deviceAddr = ""               // Bluetooth address of the device of the page device ("": card without address), published by src/Controller/Sound.luau
+    fact deviceParent = 1              // page the device page came from: 0 Bluetooth, 1 Sound (back), published by src/Controller/Sound.luau
+    fact isDeviceGone = false            // the open element is gone: back to the page it came from
+    fact isDeviceApp = false             // an application (output and microphone lists)
+    fact hasDeviceOut = false
+    fact isDeviceOutOk = true           // output channel present (false: greyed bar, BT device with no sound playing)
+    fact isDeviceOutMuted = false
+    fact deviceVolume = 0
+    fact isDeviceOutOpen = false
+    fact hasDeviceIn = false
+    fact isDeviceInOk = true            // microphone channel present
+    fact isDeviceInMuted = false
+    fact deviceMicrophone = 0
+    fact isDeviceListening = true        // an application that is not listening: microphone greyed
+    fact isDeviceInOpen = false
+    fact isDeviceBluetooth = false              // a saved Bluetooth device: Device section (deviceInfo)
+    //  Routing (src/Controller/Sound.luau, src/Service/Routes.luau): page device opened on a node of
+    //  the tree (PC app, phone, app or call of a phone); stack of open nodes (routeDepth).
+    event routeOut ->               // emit routeOut(index in routeOuts): "Envoyer vers" of the open node
+    event routeMicrophone ->               // emit routeMicrophone(index in routeMicrophones): its microphone
+    event routeKid ->               // emit routeKid(index in routeKids): open a child
+    event routeBack ->              // go up to the parent
+    fact isRouteOn = false            // the open node exists (otherwise: device without routing)
+    fact routeDepth = 0             // depth of the stack (1: node opened from Sound or Bluetooth)
+    fact isRouteCall = false       // a call: a single choice (sound and microphone together)
+    fact hasRouteMicrophone = false       // a PC app: microphone choice
+    fact routeOutIndex = -1            // index of the current choice in routeOuts
+    fact routeMicrophoneIndex = -1
+    text routeOutName = ""
+    text routeMicrophoneName = ""
+    model routeOuts max 10 { name: text; on: bool = false }
+    model routeMicrophones max 10 { name: text; on: bool = false }
+    model routeKids max 6 { name: text; kind: text = ""; isCall: bool = false }
+    fact isKeyboardBacklightPresent = false              // keyboard backlight present (src/Controller/Keyboard.luau)
+    fact keyboardBacklightLevel = 0               // 0..1, snapped to its levels
+    //  Typing (src/Service/KeyboardInput.luau): kept choices, lists (16 places = PLACES), speed slider.
+    text keyboardLayoutName = "—"
+    text keyboardVariantName = "—"
+    text keyboardRepeatDelayName = "—"
+    text keyboardCapsLockName = "—"
+    text keyboardComposeName = "—"
+    text keyboardRepeatRateLabel = "—"            // "25 /s"
+    fact keyboard_repeat_rate = 0                    // 0..1 between RATE_MIN and RATE_MAX
+    model keyboardLayoutList max 16 { name: text; on: bool = false }
+    model keyboardVariantList max 16 { name: text; on: bool = false }
+    model keyboardRepeatDelayList max 7 { name: text; on: bool = false }   // = DELAYS
+    model keyboardCapsLockList max 5 { name: text; on: bool = false }      // = CAPS
+    model keyboardComposeList max 5 { name: text; on: bool = false }        // = COMPOSE
+    fact isKeyboardLayoutOpen = false
+    fact isKeyboardVariantOpen = false
+    fact isKeyboardRepeatDelayOpen = false
+    fact isKeyboardCapsLockOpen = false
+    fact isKeyboardComposeOpen = false
+    text keyboardTest = ""                          // test field for key repeat, emptied on close (Keyboard:reset)
+    fact isKeyboardTestFocus = false                 // being typed in: its outline lights up
+    //  Backlight, driver side (src/Service/KeyboardBacklight.luau).
+    fact isKeyboardBacklightTimeoutPresent = false
+    fact isKeyboardBacklightWakePresent = false
+    fact isKeyboardBacklightWakeOnTyping = false
+    fact isKeyboardBacklightWakeOnTouchpad = false
+    text keyboardBacklightTimeoutName = "—"
+    model keyboardBacklightTimeoutList max 6 { name: text; on: bool = false }   // = TIMEOUTS
+    fact isKeyboardBacklightTimeoutOpen = false
+    fact isPasswordOpen = false             // password request (wifi)
+    text passwordFor = ""
+    text password = ""
+    text wifiSummary = "…"                  // summaries of the rows of the Network page
+    text vpnSummary = "…"
+    text bluetoothSummary = "…"
+    text bluetoothPin = ""
+    text bluetoothMap.computer = ""                  // Bluetooth map (src/Controller/Bluetooth.luau)
+    text bluetoothMap.devices = ""
+    text bluetoothMap.infoIdle = ""
+    text bluetoothMap.infoComputer = ""
+    text bluetoothMap.infoRadio = ""
+    text bluetoothMap.infoDevices = ""
+    text bluetoothMap.rowInfo = ""
+    text vpn.infoIdle = ""          // route map: note at rest…
+    text vpn.infoComputer = ""            // …on hover of a column…
+    text vpn.infoBox = ""
+    text vpn.infoNet = ""
+    text vpn.infoExit = ""
+    text vpn.rowInfo = ""           // …of a row (isVpnRowOn)
+    text net.ip = ""                 // wifi map (src/Controller/Wifi.luau)
+    text net.box = ""
+    text net.gateway = ""
+    text net.dns = ""
+    text net.radio = ""
+    text net.sec = ""
+    text net.vpn = ""
+    fact net.isUp = false
+    fact net.isVpnOn = false
+    text net.note = ""
+    text net.infoComputer = ""            // hover of the map: a two-line note per node and per link
+    text net.infoBox = ""
+    text net.infoNet = ""
+    text net.infoRadio = ""
+    text net.infoWire = ""
+
+    //  Applications (src/Controller/Apps.luau): one model for the root (favorites), the Applications page (non
+    //  empty folders), the page of a folder and the context menu. `max` = AppIndex.MAX.favorites, AppIndex.WINDOW. Default applications
+    //  (src/Controller/DefaultApps.luau): one row per usage and its choices (`max` = OPTIONS_MAX).
+    fact favCount = 0                   // favorites: the "Favorites" section of the root exists only if there are some
+    fact favRows = 0                // rows used by the favorites grid (0, 1 or 2), written by the logic
+    fact isFavDrag = false            // a favorite is being dragged (the dashed slots are shown)
+    fact favDragCount = -1             // its `n` (above the others)
+    fact favAim = -1                // slot aimed at while dragging (-1: none)
+    prop soundHot = 0               // sound drawing: code of the hovered end (Widget/Sound.plm SoundEnd), 0 none
+    fact isFavBlurred = false         // the selection entered the slots from the keyboard: the search field gave up ← and →
+    //  Every slot is unfolded at load; appFolder is only a window (AppIndex.WINDOW: 8 rows
+    //  seen, 2 before, 2 after), moved by the engine while scrolling. `n`: index (appLaunch, appStar).
+    //  Folders: 7 fixed (AppIndex.FOLDERS), `rank` their index in that list; appMoveTo: the 7, `on` the current folder.
+    text folderName = ""
+    fact isAppMenuShown = false
+    fact appMenuX = 0
+    fact appMenuY = 0
+    fact appMenuIdentifier = 0
+    model appFavorites max 10 { n: number; name: text; sub: text; icon: image 32, 32; isFavorite: bool = false; slot: number = 0; isLeaving: bool = false }
+    model appFolder max 12 { n: number; name: text; sub: text; icon: image 28, 28; isFavorite: bool = false; isLeaving: bool = false }
+    model appFolders max 7 { rank: number; name: text; apps: number }
+    model appMoveTo max 7 { rank: number; name: text; on: bool = false }
+    model defs max 8 { name: text; current: text; isWaiting: bool = false; isOpen: bool = false; list options max 8 { name: text; on: bool = false } }
+
+    // ── services ─────────────────────────────────────────────────
+    model slots max 5 { id: number; state: number; isUsed: bool }
+    model portholeViews max 5 { id: number; caption: text }   // the workspaces in the porthole
+    model hits max 6 { title: text; sub: text; icon: number; img: image 28, 28; hasImage: bool = false }   // hasImage: an application (Widget/Search.plm)
+    service battery as bat { present: bool; percent: number; charging: bool }
+    //  Media player (src/Controller/Player.luau, Widget/Player.plm): the progress of the bar is
+    //  computed here between two reports (no `time`: the scene goes back to sleep when stopped).
+    service media as player { playing: bool; length: number; position: number; rate: number; can_seek: bool; art: text }
+    //  Screenshot (src/Controller/Capture.luau, ShotTile): only one waits, its thumbnail
+    //  is reloaded at the same place of the atlas (`?N`). Declared 16:9, like its place in the tile.
+    event capture_shot ->            // emit capture_shot(n): 0 area, 1 window, 2 full screen; Ctrl+Shift+3/4/5 (hyprland.lua)
+    event captureSave ->            // stores the capture in ~/Pictures/Captures
+    event captureCopy ->            // puts it in the clipboard
+    event captureSavedOpen ->      // "DOSSIER" button of the "… enregistrée" notification
+    event captureSavedCopy ->      // "COPIER" button of the same one
+    fact captureSavedNote = 0      // id of that notification (0 none)
+    fact captureSavedMark = 0      // Button(mark:) of its "COPIER"
+    event captureQrCopy ->         // "COPIER" of a QR code notification: emit captureQrCopy(number)
+    event captureQrOpen ->         // "OUVRIR LE LIEN" of the same one
+    text captureQrs = ""            // cards of the read QR codes: "number:link" (Service/CaptureQr.luau)
+    fact captureQrMark = 0         // Button(mark:) of their "COPIER"…
+    fact captureQrMarked = 0       // … and the card that shows it
+    event captureClose ->           // deletes it
+    event captureEdit ->            // Edit: opens the image editor (image only)
+    fact isCaptureOn = false          // a capture waits: its tile is on the home page
+    text captureImage = ""            // its thumbnail, "…/capture.png?N" (retouch: the draft)
+    text captureDirectory = ""            // images folder, for display ("~/Pictures/Captures")
+    fact captureSaveMark = 0       // Button(mark:) of Save: 0 label, 1 ✓ done, 2 ✕ failed
+    fact captureCopyMark = 0       // same for Copy
+    fact captureExport = 0         // one export at a time: 0 none, 1 montage (render), 2 storing
+    text captureDetail = ""        // tile, second line: image size or stored file name
+    fact isCaptureMontage = false     // a film montage is rendered or stored: tile and pill ring
+    fact isCaptureSaved = false       // the tile of the stored film: DOSSIER, COPIER, ✕
+    fact isCaptureMontageDone = false // ✓ of the pill, just after a successful montage
+    event captureFolder ->          // emit captureFolder(n): change the folder (0 images, 1 videos)
+    image capture_thumb = from captureImage, 64, 36   // = SHOT_THUMB_WIDTH, SHOT_THUMB_HEIGHT
+    //  Video: one film at a time, started by capture_record (Ctrl+Shift+6/7/8), stopped by the same key
+    //  or the pill; once done, the same tile shows it (its first frame).
+    event capture_record ->          // emit capture_record(n): 0 area, 1 window, 2 full screen; during a film: stops it
+    event captureStop ->            // click on the pill: stops the film
+    event openHome ->               // bar and panel open on the home page
+    event captureSetFps ->         // emit captureSetFps(30 | 60)
+    event captureFlipSound ->      // "Son de l'ordinateur" switch
+    event captureFlipMic ->        // "Micro" switch
+    fact captureRec = 0             // 0 nothing, 1 the film runs, 2 it is finishing (CaptureFilm.REC_*)
+    fact captureNote = 0            // id of the capture notification (menu open); -1 send in flight, 0 none
+    text captureTime = ""           // duration of the running film, "1:12"
+    fact capture_fps = 0             // chosen frames per second (30 or 60)
+    fact capture_sound = false       // computer sound is recorded
+    fact capture_mic = false         // microphone is recorded
+    text captureVdir = ""           // videos folder, for display
+    fact isCaptureVideo = false       // the tile shows a video
+    text captureLive = ""           // running film: "Fenêtre · 60 images/s · son" (home tile)
+    let filming = captureRec == 1    // a film is being recorded (home tile); on stop (encoding) the tile leaves at once
+    fact captureIdentifier = 0             // restarted at each opening and when a film starts: the ● REC tile blooms
+    on change open while open and filming { captureIdentifier = captureIdentifier + 1 }
+    on change filming while filming { captureIdentifier = captureIdentifier + 1 }
+    //  Film editor (src/Service/FilmEdit.luau, page filmEdit); zone = preview of the image editor (1280 × 720).
+    //  captureEdit on a video opens it.
+    service video as v { picture: text; playing: bool; position: number; duration: number; error: text }
+    event filmPlay ->
+    event filmStripDown(x) ->      // x from 0 to 1 along the strip
+    event filmStripMove(x) ->
+    event filmStripUp ->
+    event filmCropDown(x, y) ->    // px of the preview zone
+    event filmCropMove(x, y) ->
+    event filmCropUp ->
+    event filmPanel ->             // emit filmPanel(n): 1 crop, 2 filters, 3 music; again closes
+    event filmSound ->
+    event filmFilter ->
+    event filmSizeMenu ->
+    event filmSize ->
+    event filmMusic ->
+    event filmMusicFile ->
+    event filmReset ->
+    event filmSave ->
+    event filmCopy ->
+    event filmStop ->              // stops the render
+    event filmLeave ->
+    image film_video = from v.picture, 1280, 720   // the video, at the frame size (= preview of the page)
+    image film_poster = from captureImage, 0, 0   // its first image at the file's own size, while the video loads
+    model filmMoods { title: text; first: number; firstName: text; second: number; secondName: text; third: number; thirdName: text; fourth: number; fourthName: text }
+    model filmSizeChoices { rank: number; name: text }
+    model filmFilterCards { n: number; name: text; contrast: number; saturation: number; blue: number; red: number }
+    fact isFilmEditing = false     // a montage is waiting
+    fact isFilmSound = false       // the film has a sound track
+    fact isFilmMuted = false
+    fact isFilmPlaying = false
+    fact isFilmSizeOpen = false
+    fact filmPanel = 0             // 0 none, 1 crop, 2 filters, 3 music
+    fact filmStart = 0             // handles, 0 to 1
+    fact filmFinish = 1
+    fact filmScrub = -1            // thumbnail under the gesture (0 to 11), -1 outside
+    fact isFilmStripWaiting = false   // the strip is being made: grey cells with the light
+    fact isFilmStripThere = false     // the strip is there
+    fact isFilmVideoAwaited = false   // a still stands in the place of the video, not loaded yet
+    fact filmStillCell = -1        // which: -1 the first image of the film, else this thumbnail of the strip
+    fact filmStripShown = 0           // filter cards that have their thumbnail, from the first
+    fact filmFrameWidth = 0        // image frame in the preview
+    fact filmFrameHeight = 0
+    fact filmCropX = 0             // crop, preview px relative to the image
+    fact filmCropY = 0
+    fact filmCropWidth = 0
+    fact filmCropHeight = 0
+    fact filmPanX = 0              // image dragged under the crop
+    fact filmPanY = 0
+    fact filmFilter = 0
+    fact filmContrast = 1
+    fact filmSaturation = 1
+    fact filmBlue = 0
+    fact filmRed = 0
+    fact filmSize = 0              // rank: 0 unchanged, 1 1080, 2 720, 3 540, 4 480
+    fact filmMusic = 0             // 0 none, 1 to 20, filmCustomTune the user's file
+    fact filmCustomTune = -1       // FilmEdit.CUSTOM
+    fact filmProgress = -1         // render, percent; -1 outside
+    text filmStrip = ""            // strip of thumbnails, "…/strip.png?N"
+    image film_strip = from filmStrip, 3840, 180   // 12 thumbnails of 320 × 180 (bin/film strip)
+    //  Contrast, saturation, blue and red shifts of the film filters (the four numbers of FilmEdit.FILTERS).
+    shader film_filter = file "assets/shaders/film-filter.wgsl"
+    text filmSizeName = ""
+    text filmSummary = ""
+    //  Image retouch (src/Service/CaptureEdit.luau); points in preview pixels (1280 × 720)
+    fact isCaptureEditing = false     // an edit is waiting (page open or tile)
+    text captureDraft = ""          // shown draft, "…/draft.png?N"
+    text captureOrig = ""           // the original, under the draft
+    image captureEditOriginal = from captureOrig, 1280, 720   // put back where an element was removed or moved
+    image captureEditImage = from captureDraft, 1280, 720   // editor preview (= CaptureEdit.PREVIEW_W, PREVIEW_H)
+    let shotTile = (isCaptureOn or isCaptureEditing) and view != captureEdit  // a capture waits: its tile on the home page
+    fact captureTileIdentifier = 0        // restarted at each opening and when the tile arrives: it blooms
+    on change open while open and shotTile { captureTileIdentifier = captureTileIdentifier + 1 }
+    on change shotTile while shotTile { captureTileIdentifier = captureTileIdentifier + 1 }
+    text captureEditNote = ""      // comment being typed (field of the page)
+    fact captureEditTool = 0       // 0 Blur, 1 Freehand, 2 Highlighter, 3 Arrow, 4 Rectangle, 5 Comment, 6 Crop, 7 QR, -1 Move
+    fact isCaptureEditPicked = false // an element is picked (Move tool)
+    fact captureEditPickedX = 0         // … its frame
+    fact captureEditPickedY = 0
+    fact captureEditPickedWidth = 0
+    fact captureEditPickedHeight = 0
+    model captureEditHandles max 4 { x: number; y: number }           // … its handles
+    model captureEditHoles max 8 { x: number; y: number; w: number; h: number }  // where the original covers the draft again
+    model captureEditTexts max 4 { x: number; y: number; t: text; tone: number; width: number }  // moved or retouched comments (= CaptureEdit.MAX_TEXTS)
+    fact captureEditWidth = 1      // width of the next drawings: 0 thin, 1 medium, 2 thick
+    fact isCaptureEditStylable = false   // the picked element can be restyled (not a blur)
+    fact isCaptureEditBubbleOn = false  // … its restyle bubble is open
+    fact isCaptureEditPickText = false  // … it is a comment
+    fact captureEditPickColor = 0     // … its color
+    fact captureEditPickWidth = 1     // … its width
+    fact captureEditColor = 0      // 0 red, 1 yellow, 2 green, 3 blue, 4 white
+    fact captureEditSize = 0       // 0 = 100 %, 1 = 75 %, 2 = 50 %, 3 = 25 %
+    fact captureEditOps = 0        // operations that can be undone (crop frame included)
+    fact captureEditFrameX = 0         // image frame in the preview: left
+    fact captureEditFrameY = 0         // … top
+    fact captureEditFrameWidth = 0         // … width
+    fact captureEditFrameHeight = 0         // … height
+    fact isCaptureEditLive = false   // an operation is running (or waits for its render)
+    fact isCaptureEditHeld = false   // released: the scene does not redraw it (shown by captureEditShapes, or another tool)
+    fact captureEditX0 = 0         // its start
+    fact captureEditY0 = 0
+    fact captureEditX1 = 0         // its end
+    fact captureEditY1 = 0
+    fact captureEditScale = 0      // preview px per image px (stroke thickness)
+    fact captureEditBlurRadius = 0     // radius of the blur shown by the scene (= the one of the render, at preview scale)
+    model captureEditBlurs max 16 { x: number; y: number; w: number; h: number }  // pending blurs (= CaptureEdit.MAX_BLURS)
+    //  pending rectangles and arrows (= CaptureEdit.MAX_SHAPES); tone: index of the color
+    model captureEditShapes max 16 { x0: number; y0: number; x1: number; y1: number; isArrow: bool; tone: number; width: number; isUnder: bool }
+    model captureEditPts max 191 { x: number; y: number }  // current stroke (= CaptureEdit.MAX_PTS)
+    model captureEditStroke1 max 191 { x: number; y: number }   // released strokes, not yet in the draft…
+    model captureEditStroke2 max 191 { x: number; y: number }
+    model captureEditStroke3 max 191 { x: number; y: number }
+    model captureEditStroke4 max 191 { x: number; y: number }
+    model captureEditStroke5 max 191 { x: number; y: number }
+    model captureEditStroke6 max 191 { x: number; y: number }
+    model captureEditStroke7 max 191 { x: number; y: number }
+    model captureEditStroke8 max 191 { x: number; y: number }   // … (= CaptureEdit.MAX_STROKES)
+    fact isCaptureEditStroke1Marked = false                        // highlighter (otherwise freehand)
+    fact isCaptureEditStroke2Marked = false
+    fact isCaptureEditStroke3Marked = false
+    fact isCaptureEditStroke4Marked = false
+    fact isCaptureEditStroke5Marked = false
+    fact isCaptureEditStroke6Marked = false
+    fact isCaptureEditStroke7Marked = false
+    fact isCaptureEditStroke8Marked = false
+    fact captureEditStroke1Tone = 0                            // color (index of captureEditColor)
+    fact captureEditStroke2Tone = 0
+    fact captureEditStroke3Tone = 0
+    fact captureEditStroke4Tone = 0
+    fact captureEditStroke5Tone = 0
+    fact captureEditStroke6Tone = 0
+    fact captureEditStroke7Tone = 0
+    fact captureEditStroke8Tone = 0
+    fact captureEditStroke1Width = 1
+    fact captureEditStroke2Width = 1
+    fact captureEditStroke3Width = 1
+    fact captureEditStroke4Width = 1
+    fact captureEditStroke5Width = 1
+    fact captureEditStroke6Width = 1
+    fact captureEditStroke7Width = 1
+    fact captureEditStroke8Width = 1
+    fact isCaptureEditCrop = false   // a crop frame is set
+    fact captureEditCropX = 0         // … left
+    fact captureEditCropY = 0         // … top
+    fact captureEditCropWidth = 0         // … width
+    fact captureEditCropHeight = 0         // … height
+    fact isCaptureEditTyping = false // typing a comment
+    fact captureEditTypingX = 0         // its clicked point
+    fact captureEditTypingY = 0
+    fact isCaptureEditBusy = false   // a render is on its way
+    event captureEditTool ->       // emit captureEditTool(i)
+    event captureEditColor ->      // emit captureEditColor(i)
+    event captureEditSize ->       // emit captureEditSize(i)
+    event captureEditDown(x, y) -> // press on the preview
+    event captureEditMove(x, y) -> // drag
+    event captureEditUp ->         // released
+    event captureEditText ->       // comment confirmed, read from captureEditNote
+    event captureEditTextCancel ->  // typing cancelled
+    event captureEditUndo ->       // Undo
+    event captureEditDelete ->     // delete the picked element
+    event captureEditWidth ->      // emit captureEditWidth(i)
+    event captureEditBubble ->     // open or close the restyle bubble
+    event captureEditBubbleClose ->  // Escape
+    event captureEditRetint ->     // emit captureEditRetint(i): color of the picked element
+    event captureEditRewidth ->    // emit captureEditRewidth(i): its width
+    event captureEditSave ->       // final render then Save
+    event captureEditCopy ->       // final render then Copy
+    event captureEditLeave ->      // back or Escape: the edit waits as a tile
+    fact isCaptureSizeOpen = false   // Size list of the editor unfolded (Page/CaptureEdit.plm)
+    event captureSizeMenu          // unfolds or folds it
+    text captureSizeName = "100 %" // shown value of captureEditSize
+    text playerTitle = ""
+    text playerArt = ""                 // path of the cover art (src/Controller/Player.luau:showCover)
+    image player_cover = from playerArt, 120, 120   // playerArt: the cover of the service, or its downloaded copy (bin/player-cover)
+    text playerSub = ""
+    model playerList max 4 { name: text; on: bool = false }   // = Player.MAX
+    fact isPlayerPresent = false
+    fact isPlayerPlaying = false
+    fact isPlayerMusic = false             // the shown player is the one of a music app (.desktop types)
+    fact hasPlayerArt = false
+    fact isPlayerDragging = false
+    fact playerDragValue = 0
+    fact canPlayerNext = true
+    fact canPlayerPrevious = true
+    fact isPlayerPhone = false             // the shown player is the one of a phone (Bluetooth): greyed during a conversation
+    fact playerIdentifier = 0               // restarted at each opening and when a player arrives: the card blooms
+    fact playerElapsed = 0
+    let PLAYER_TICK = 0.25            // s, = period of the every below (lint "player-tick")
+    on change player.position { playerElapsed = player.position }
+    //  Player band under the folded pill (Layout/Bar.plm): a music app's player is there, playing or paused.
+    let bandOn = isPlayerPresent and isPlayerMusic and not bar and not open
+    //  Audio conversation (src/Service/VoiceWatch.luau): an app records the microphone; the voice drop
+    //  (Layout/Bar.plm) replaces the one of the player. Low / mid / high bands 0..1, written by bin/voice-bands.
+    fact isVoiceOn = false
+    fact voiceLow = 0
+    fact voiceMid = 0
+    fact voiceHigh = 0
+    //  The shown player is the phone and it is in a conversation: its commands are greyed (Widget/Player.plm, Page/PlayerDeck.plm).
+    let playerLocked = isVoiceOn and isPlayerPhone
+    on change isPlayerPresent while not isPlayerPresent and view == playerDeck { emit collapse }   // player closed: the large player has nothing left to show
+    every 250ms while player.playing and isPlayerPlaying and (open or bandOn) { playerElapsed = min(playerElapsed + PLAYER_TICK * player.rate, player.length) }
+    on change open while open and isPlayerPresent { playerIdentifier = playerIdentifier + 1; emit playerResync }
+    on change isPlayerPresent while isPlayerPresent { playerIdentifier = playerIdentifier + 1 }
+    event playerToggle ->
+    event playerNext ->
+    event playerPrevious ->
+    event playerChoose ->
+    event playerGrab ->
+    event playerDrag ->
+    event playerSeek ->
+    event playerResync ->           // panel open: elapsed time realigned by the logic
+    // equalizer (Controller/Equalizer): preset, offered presets, one row per band
+    text equalizerName = ""
+    fact isEqualizerCustom = false    // "Custom" setting (a band moved by hand)
+    model equalizerList max 9 { name: text; on: bool = false }   // = #EqualizerPresets.LIST
+    model equalizerBands max 6 { label: text; level: number = 0.5; gain: text }   // = #EqualizerPresets.FREQS
+    event equalizerChoose ->        // emit equalizerChoose(index in equalizerList)
+    event equalizerGrab ->          // band grabbed (Slider grab), before its equalizerBand events
+    event equalizerBand ->          // slider position 0..1
+    on change isEqualizerCustom while isEqualizerCustom { deck_presets.scroll: deck_presets.content - deck_presets.width ~settle }   // the presets row runs to "Custom"
+    service bluetooth { pairing: text }   // declare `pairing`: pairing asks this menu
+
+    model notes max 8 {
+        id: number
+        app: text
+        title: text
+        body: text
+        img: image 26, 26
+        hasImage: bool = false
+        ago: text
+        hasHead: bool = false
+        isSaved: bool = false          // saved capture file: "DOSSIER" and "COPIER" buttons
+        hasQr: bool = false             // QR code read: "COPIER" button…
+        hasQrLink: bool = false        // … and "OUVRIR LE LIEN"
+        stacked: number = 1            // notifications of the same type in this card
+        isLeaving: bool = false        // deleted: it disappears (Widget/Notifications.NoteCard), then the logic removes it
+        gname: text
+    }
+
+    //  Links: one same schema for the five, src/Model/Link.plm (pleamar-lint checks).
+    let LINKS_MAX = 4                // = their `max` (which `model` wants as a literal) = Links.MAX: the pages loop over them
+    model wifiSaved max 4 { include "src/Model/Link.plm" }
+    model wifiNear max 4 { include "src/Model/Link.plm" }
+    model vpns max 4 { include "src/Model/Link.plm" }
+    model routes max 4 { include "src/Model/Link.plm" }      // VPN route map: one per tunnel, and the rest
+    model bluetoothSaved max 4 { include "src/Model/Link.plm" }
+    model bluetoothNear max 4 { include "src/Model/Link.plm" }
+    model bluetoothAudio max 6 { key: text; name: text; connected: bool = false; hasMedia: bool = false; hasCalls: bool = false; isPerApp: bool = true }   // saved BT audio devices (address): read by Sound
+
+    //  Placing of the link lists (src/View/Page/Wifi.plm, Vpn.plm, Bluetooth.plm, Motion.Pile): Roster
+    //  publishes in slot order, the shown order is `place`. Each element is placed
+    //  at the sum of the heights of those before it; the leaving ones (`isLeaving`) no longer
+    //  count, except a card during its disappearance (`isLeaving`): the list waits for it to finish.
+    //  One list = one table row; only the height and place of an element read its model,
+    //  the rest is generic. The "nearby" lists first: index = index of their field (ASKS).
+    let LINK_NEAR_WIFI = 0                    // nearby wifi
+    let LINK_NEAR_BLUETOOTH = 1                    // nearby Bluetooth
+    let LINK_SAVED_WIFI = 2                    // saved wifi
+    let LINK_VPN = 3                    // VPN profiles
+    let LINK_SAVED_BLUETOOTH = 4                    // saved Bluetooth
+    let LINK_ROUTE  = 5                    // VPN route map
+    let LINK_BLUETOOTH_MAP = 6                   // Bluetooth map: one row per saved device (bluetoothSaved)
+    let LISTS = 7
+    let ASKS = 2                     // lists with an input field (wifi password, Bluetooth code)
+    //  While a list is awaited, its empty slots already stand where the rows will come.
+    let tall[LISTS][LINKS_MAX]       // height taken by slot i (gap included)
+    let plc[LISTS][LINKS_MAX]        // its shown index
+    let asks[LISTS][LINKS_MAX]       // 1: it unfolds into a field (`isAsking`)
+    let awaitedCardHeight = LINK_HEIGHT + LINK_TOOLS_HEIGHT + LINK_GAP    // height taken by an awaited card…
+    let awaitedRowHeight = ROUTE_HEIGHT + ROUTE_GAP                        // …and by an awaited row of a map
+    repeat i in 0..LINKS_MAX {
+        let awaitedCard = if(i < WAIT_CARDS, awaitedCardHeight, 0)    // slot i of an awaited list…
+        let awaitedRow = if(i < WAIT_ROUTES, awaitedRowHeight, 0)                              // …and of an awaited map
+        let awaitedVpn = if(i < vpnWaitCount, awaitedCardHeight, 0)            // VPN: as many as last time
+        let awaitedRoute = if(i < vpnRoutesWaitCount, awaitedRowHeight, 0)
+        let awaitedLow = if(i == 0, awaitedCard, if(i < WAIT_CARDS, LINK_HEIGHT + LINK_GAP, 0))    // Wifi, Bluetooth: only the first is tall
+        tall[LINK_NEAR_WIFI][i] = if(i < wifiNear.total and not wifiNear[i].isLeaving, if(wifiNear[i].isAsking, PASS_HEIGHT, NEAR_HEIGHT) + NEAR_GAP, 0)
+        tall[LINK_NEAR_BLUETOOTH][i] = if(i < bluetoothNear.total and not bluetoothNear[i].isLeaving, if(bluetoothNear[i].isAsking, PASS_HEIGHT, NEAR_HEIGHT) + NEAR_GAP, 0)
+        tall[LINK_SAVED_WIFI][i] = if(isWifiWaiting, awaitedLow, if(i < wifiSaved.total and (not wifiSaved[i].isLeaving or wifiSaved[i].isVanishing),
+                            LINK_HEIGHT + LINK_GAP + if(wifiSaved[i].hasOpt or (wifiSaved[i].hasFold and wifiSaved[i].rows > 0), LINK_TOOLS_HEIGHT, 0)
+                            + if(wifiSaved[i].rows > 0 and (wifiSaved[i].isUnfolded or not wifiSaved[i].hasFold), wifiSaved[i].rows * LINE_HEIGHT + LINE_OPEN, 0), 0))
+        tall[LINK_VPN][i] = if(isVpnWaiting, awaitedVpn, if(i < vpns.total and (not vpns[i].isLeaving or vpns[i].isVanishing),
+                            LINK_HEIGHT + LINK_GAP + if(vpns[i].hasOpt or (vpns[i].hasFold and vpns[i].rows > 0), LINK_TOOLS_HEIGHT, 0)
+                            + if(vpns[i].rows > 0 and (vpns[i].isUnfolded or not vpns[i].hasFold), vpns[i].rows * LINE_HEIGHT + LINE_OPEN, 0), 0))
+        tall[LINK_SAVED_BLUETOOTH][i] = if(isBluetoothWaiting, awaitedLow, if(i < bluetoothSaved.total and (not bluetoothSaved[i].isLeaving or bluetoothSaved[i].isVanishing),
+                            LINK_HEIGHT + LINK_GAP + if(bluetoothSaved[i].hasOpt or (bluetoothSaved[i].hasFold and bluetoothSaved[i].rows > 0), LINK_TOOLS_HEIGHT, 0)
+                            + if(bluetoothSaved[i].rows > 0 and (bluetoothSaved[i].isUnfolded or not bluetoothSaved[i].hasFold), bluetoothSaved[i].rows * LINE_HEIGHT + LINE_OPEN, 0), 0))
+        tall[LINK_ROUTE][i] = if(isVpnWaiting, awaitedRoute, if(i < routes.total and not routes[i].isLeaving, ROUTE_HEIGHT + ROUTE_GAP, 0))
+        tall[LINK_BLUETOOTH_MAP][i] = if(isBluetoothWaiting, awaitedRow, if(i < bluetoothSaved.total and not bluetoothSaved[i].isLeaving, ROUTE_HEIGHT + ROUTE_GAP, 0))
+        plc[LINK_NEAR_WIFI][i] = wifiNear[i].place
+        plc[LINK_NEAR_BLUETOOTH][i] = bluetoothNear[i].place
+        plc[LINK_SAVED_WIFI][i] = if(isWifiWaiting, i, wifiSaved[i].place)
+        plc[LINK_VPN][i] = if(isVpnWaiting, i, vpns[i].place)
+        plc[LINK_SAVED_BLUETOOTH][i] = if(isBluetoothWaiting, i, bluetoothSaved[i].place)
+        plc[LINK_ROUTE][i] = if(isVpnWaiting, i, routes[i].place)
+        plc[LINK_BLUETOOTH_MAP][i] = if(isBluetoothWaiting, i, bluetoothSaved[i].place)
+        asks[LINK_NEAR_WIFI][i] = if(i < wifiNear.total and wifiNear[i].isAsking, 1, 0)
+        asks[LINK_NEAR_BLUETOOTH][i] = if(i < bluetoothNear.total and bluetoothNear[i].isAsking, 1, 0)
+        asks[LINK_SAVED_WIFI][i] = 0
+        asks[LINK_VPN][i] = 0
+        asks[LINK_SAVED_BLUETOOTH][i] = 0
+        asks[LINK_ROUTE][i] = 0
+        asks[LINK_BLUETOOTH_MAP][i] = 0
+    }
+    let top[LISTS][LINKS_MAX]        // top of slot i in its list
+    let listHeight[LISTS]                // height of the list (last gap included)
+    let ask_y[LISTS]                 // top of the row that asks for a field
+    let ask_place[LISTS]             // its shown index (-1: none)
+    repeat k in 0..LISTS {
+        let HEIGHT_SUM = 0
+        let ASK_TOP = 0
+        let ASK_RANK = -1
+        repeat i in 0..LINKS_MAX {
+            let ABOVE = 0
+            repeat j in 0..LINKS_MAX {
+                ABOVE += if(plc[k][j] < plc[k][i], tall[k][j], 0)
+            }
+            top[k][i] = ABOVE
+            HEIGHT_SUM += tall[k][i]
+            ASK_TOP = if(asks[k][i] > 0, ABOVE, ASK_TOP)
+            ASK_RANK = if(asks[k][i] > 0, plc[k][i], ASK_RANK)
+        }
+        listHeight[k] = HEIGHT_SUM
+        ask_y[k] = ASK_TOP
+        ask_place[k] = ASK_RANK
+    }
+    //  The field follows its row as it moves (Vanish: `top` on glide). From one row to
+    //  another, it starts from where the new one still is: lower by the unfolding of the old one if
+    //  that one was above (it folds, the new one goes back up).
+    repeat k in 0..ASKS {
+        prop askTopSmooth.$k = 0 ~glide
+        follow askTopSmooth.$k = ask_y[k]
+        prop askPlaceBefore.$k = -1
+        on change ask_place[k] while ask_place[k] >= 0 {
+            askTopSmooth.$k: ask_y[k] + if(askPlaceBefore.$k >= 0 and askPlaceBefore.$k < ask_place[k], PASS_HEIGHT - NEAR_HEIGHT, 0) ~0ms
+            askPlaceBefore.$k: ask_place[k] ~0ms
+        }
+        on change ask_place[k] while ask_place[k] < 0 { askPlaceBefore.$k: -1 ~0ms }
+    }
+
+    // ── navigation: forward, and back (← or Escape) to the parent ──
+    on toNotifications { view = notifications }
+    on toNotificationSettings { view = notificationSettings; isNotifDirect = true }
+    on toastSecsMenu { toggle isToastSecsOpen }
+    on setToastSeconds { isToastSecsOpen = false }
+    on toApps { view = apps }
+    on toBattery { view = battery; isBatDirect = true }
+    on toCapture { view = capture }
+    on change view while view != battery { isBatDirect = false }
+    on change view while view != notificationSettings { isNotifDirect = false }
+    on appFolderOpen { view = appFolder }
+    //  Context menu: at the pointer, kept within the folder page (the panel is at least as high as it: AppFolder.plm).
+    on appMoveAsk {
+        appMenuX = clamp(pointer.x, PAGE_X, PAGE_X + PAGE_WIDTH - MENU_WIDTH)
+        appMenuY = clamp(pointer.y, PAGE_Y, PAGE_Y + pg_app_folder.height - MENU_HEIGHT)
+        appMenuIdentifier = appMenuIdentifier + 1
+        isAppMenuShown = true
+    }
+    on appMove { isAppMenuShown = false }
+    //  Drag and drop of a favorite (AppTile): the logic moves, the scene shows the slots.
+    on appFavGrab(v) { isFavDrag = true; favDragCount = v }
+    on appFavAim(v) { favAim = v }
+    on soundMapHot(v) { soundHot: if(v < 0, if(soundHot == -v, 0, soundHot), v) ~0ms }
+    on appFavDrop { isFavDrag = false; favDragCount = -1; favAim = -1 }
+    on screensGrab(v) { isScreensDrag = true; screensDragIndex = v }
+    on screensTrackX(v) { screensAtX = v }
+    on screensTrackY(v) { screensAtY = v }
+    on screensDrop { isScreensDrag = false }
+    on press menu_away { isAppMenuShown = false }
+    on press right menu_away { isAppMenuShown = false }
+    on change view { isAppMenuShown = false }
+    on toPlayerDeck { view = playerDeck; isDeckDirect = true }
+    on change view while view != playerDeck { isDeckDirect = false }
+    //  Entering the wifi page (by any path) restarts the network scan at once.
+    on change view while view == wifi and isWifiOn { emit wifiScan(0) }
+    //  Page opened before the service answered: the search starts at the end of the wait.
+    on change isWifiWaiting while not isWifiWaiting and open and view == wifi and isWifiOn { emit wifiScan(0) }
+    on change view while view == vpn { emit vpnScan(0) }
+    //  Import: the panel folds while the file window is open (Controller/Vpn), then comes back here.
+    on vpnReturn { bar = true; open = true; by_key = true; view = vpn }
+    //  Image editor: drag on the preview (the zone is at its origin: local = preview pixels).
+    on press captureEditHit { emit captureEditDown(local.x, local.y) }
+    on drag captureEditHit { emit captureEditMove(local.x, local.y) }
+    on release captureEditHit { emit captureEditUp }
+    //  Comment: the keyboard goes to the field placed at the clicked point (and comes back when clicking elsewhere).
+    on change isCaptureEditTyping while isCaptureEditTyping { focus captureEditNote }
+    on change isCaptureEditTyping while not isCaptureEditTyping { blur }
+    on release captureEditHit while isCaptureEditTyping { focus captureEditNote }
+    on submit captureEditNote { emit captureEditText }
+    on captureSizeMenu { toggle isCaptureSizeOpen }
+    on captureEditSize { isCaptureSizeOpen = false }
+    on change captureEditSize while captureEditSize == 0 { captureSizeName = "100 %" }   // a text is not picked through pick in a rule
+    on change captureEditSize while captureEditSize == 1 { captureSizeName = "75 %" }
+    on change captureEditSize while captureEditSize == 2 { captureSizeName = "50 %" }
+    on change captureEditSize while captureEditSize > 2 { captureSizeName = "25 %" }
+    on flipDnd  { toggle isDoNotDisturb }
+    on languageMenu { toggle isLanguageOpen }
+    on fontMenu { toggle isFontOpen; isSizeOpen = false }
+    on setFont  { isFontOpen = false }
+    on sizeMenu { toggle isSizeOpen; isFontOpen = false }
+    on setSize  { isSizeOpen = false }
+    on change view while view == sound { emit soundPoll }   // output of each app as soon as we arrive
+    every 3s while open and view == sound { emit soundPoll }   // microphone listeners: read again while the Sound page is shown
+    every 3s while open and view == device { emit soundPoll }     // page of a device: read again while it is shown
+    on setLanguage  { isLanguageOpen = false }
+    on idleMenu { toggle isIdleOpen }
+    on setIdle  { isIdleOpen = false }
+    on chgMenu { toggle isChgOpen }
+    on screensMenu(v) while screensOpen == v { screensOpen = 0 }
+    on screensMenu(v) while screensOpen != v { screensOpen = v }
+    on screensResSet { screensOpen = 0 }
+    on screensRateSet { screensOpen = 0 }
+    on screensScaleSet { screensOpen = 0 }
+    on screensTurnSet { screensOpen = 0 }
+    on setChgLimit { isChgOpen = false }
+    on keyboardLayoutMenu { toggle isKeyboardLayoutOpen }
+    on keyboardLayoutSet { isKeyboardLayoutOpen = false }
+    on keyboardVariantMenu { toggle isKeyboardVariantOpen }
+    on keyboardVariantSet { isKeyboardVariantOpen = false }
+    on keyboardRepeatDelayMenu { toggle isKeyboardRepeatDelayOpen }
+    on keyboardRepeatDelaySet { isKeyboardRepeatDelayOpen = false }
+    on keyboardCapsLockMenu { toggle isKeyboardCapsLockOpen }
+    on keyboardCapsLockSet { isKeyboardCapsLockOpen = false }
+    on keyboardComposeMenu { toggle isKeyboardComposeOpen }
+    on keyboardComposeSet { isKeyboardComposeOpen = false }
+    on keyboardBacklightTimeoutMenu { toggle isKeyboardBacklightTimeoutOpen }
+    on keyboardBacklightTimeoutSet { isKeyboardBacklightTimeoutOpen = false }
+    on press keyboardTest { isKeyboardTestFocus = true }
+    //  No new bloom while the disappearance runs: its pending `after`
+    //  (Motion.Vanish) would close it again at once.
+    on languageSwitch while not isLanguageAuto or languageAlive < 0.5 { isLanguageOpen = false; emit flipLanguageAuto }
+    on change view { isLanguageOpen = false; isFontOpen = false; isSizeOpen = false; isIdleOpen = false; isToastSecsOpen = false; isChgOpen = false; isDeviceOutOpen = false; isDeviceInOpen = false; isKeyboardLayoutOpen = false; isKeyboardVariantOpen = false; isKeyboardRepeatDelayOpen = false; isKeyboardCapsLockOpen = false; isKeyboardComposeOpen = false; isKeyboardBacklightTimeoutOpen = false; screensOpen = 0; isScreensDrag = false; isAppMenuShown = false; isKeyboardTestFocus = false; isPolkitFocus = false; isCaptureSizeOpen = false; }
+    //  Theme applied: the menu closes, then the drop falls; the logic says the impact.
+    fact isThemeDropArmed = false
+    fact isThemeCover = false      // from the fall until awww has changed the real wallpaper: the drop is there, then covers the screen
+    fact isThemeDrop = false
+    event themeFalling ->
+    //  Full bar: it stays visible ~600 ms before closing. `after` never cancelled: `themeFull` goes back
+    //  to 0 as soon as it reaches 1 (otherwise the next 3/3 would change nothing); menu closed meanwhile: the drop falls at once.
+    prop themeFull = 0
+    on change themeProgress while isThemeProgressOn and themeProgress >= 1 and open and not isThemeRecolor { themeFull: 1 ~0ms after 600ms }
+    on change themeFull while themeFull >= 1 and open { isThemeDropArmed = true; emit collapse }
+    on change themeFull while themeFull >= 1 and not open { isThemeDrop = true; emit themeFalling }
+    on change themeFull while themeFull >= 1 { themeFull: 0 ~0ms }
+    //  Menu closed: the drop waits for the end of its retraction (~800 ms filmed: bounce over) to tear off the pill.
+    let SHUT_SECONDS = 0.8
+    fact isThemeDropNear = false     // from the closing to the drop: the drops of the player and the voice stay in
+    prop themeShut = 0
+    spin themeShut by if(isThemeDropNear and themeShut <= SHUT_SECONDS, 1, 0)
+    on change open while not open and isThemeDropArmed { isThemeDropArmed = false; isThemeDropNear = true; themeShut: 0 ~0ms }
+    on change themeShut > SHUT_SECONDS while isThemeDropNear and themeShut > SHUT_SECONDS { isThemeDropNear = false; isThemeDrop = true; emit themeFalling }
+    //  Panel close: everything goes back to its default state (scene here, logic through menuClosed).
+    on change open while not open { isLanguageOpen = false; isFontOpen = false; isSizeOpen = false; isIdleOpen = false; isToastSecsOpen = false; isChgOpen = false; isDeviceOutOpen = false; isDeviceInOpen = false; isPinnedOpen = false; isKeyboardLayoutOpen = false; isKeyboardVariantOpen = false; isKeyboardRepeatDelayOpen = false; isKeyboardCapsLockOpen = false; isKeyboardComposeOpen = false; isKeyboardBacklightTimeoutOpen = false; screensOpen = 0; isScreensDrag = false; isAppMenuShown = false; isKeyboardTestFocus = false; isPolkitFocus = false; isCaptureSizeOpen = false; isDeckDirect = false; isFavDrag = false; favDragCount = -1; favAim = -1; isFavBlurred = false; nav = -1; soundHot: 0 ~0ms; emit menuClosed }
+    //  "Language" row (Settings): there while the language is not automatic, then for the
+    //  time of its disappearance (= `gone … after` of Motion.Vanish, checked by pleamar-lint).
+    prop languageAlive = 0
+    on change isLanguageAuto while not isLanguageAuto { languageAlive: 1 ~0ms }
+    on change isLanguageAuto while isLanguageAuto { languageAlive: 0 ~0ms after 900ms }
+    //  Player card (home): there while a player exists, then for the time of its disappearance (same duration).
+    prop playerAlive = 0
+    on change isPlayerPresent while isPlayerPresent { playerAlive: 1 ~0ms }
+    on change isPlayerPresent while not isPlayerPresent { playerAlive: 0 ~0ms after 900ms }
+    on change playerAlive while isPlayerPresent { playerAlive: 1 ~0ms }   // `after` never cancelled: player back before 900 ms
+    //  ● REC tile (home): there during the film, then for the time of its disappearance (same duration).
+    prop recAlive = 0
+    on change filming while filming { recAlive: 1 ~0ms }
+    on change filming while not filming { recAlive: 0 ~0ms after 900ms }
+    on change recAlive while filming { recAlive: 1 ~0ms }   // `after` never cancelled: film restarted before 900 ms
+
+    prop shotAlive = 0              // the capture tile keeps its place while it disappears
+    on change shotTile while shotTile { shotAlive: 1 ~0ms }
+    on change shotTile while not shotTile { shotAlive: 0 ~0ms after 900ms }
+    on change shotAlive while shotTile { shotAlive: 1 ~0ms }   // `after` never cancelled: back before 900 ms
+    //  Night light: arc and temperature present while it is on, then for the time of their
+    //  disappearance (same duration as languageAlive); the switch waits for the end of a disappearance.
+    prop nightAlive = 0
+    on change isNightAuto while isNightAuto { nightAlive: 1 ~0ms }
+    on change isNightAuto while not isNightAuto { nightAlive: 0 ~0ms after 900ms }
+    on nightSwitch while isNightAuto or nightAlive < 0.5 { emit flipNight }
+    //  Page of a wifi network: the fields disappear when switching to automatic (same duration); the switches wait.
+    prop wnetIpAlive = 0
+    on change isWnetDhcp while not isWnetDhcp { wnetIpAlive: 1 ~0ms }
+    on change isWnetDhcp while isWnetDhcp { wnetIpAlive: 0 ~0ms after 900ms }
+    on change wnetIpAlive while not isWnetDhcp { wnetIpAlive: 1 ~0ms }   // `after` never cancelled: answer before 900 ms
+    on change isWnetLoaded while not isWnetLoaded { wnetIpAlive: 0 ~0ms; wnetDnsAlive: 0 ~0ms }   // page emptied: no old field
+    on wnetIpSwitch while not isWnetDhcp or wnetIpAlive < 0.5 { emit wnetIpFlip }
+    prop wnetDnsAlive = 0
+    on change isWnetDnsAuto while not isWnetDnsAuto { wnetDnsAlive: 1 ~0ms }
+    on change isWnetDnsAuto while isWnetDnsAuto { wnetDnsAlive: 0 ~0ms after 900ms }
+    on change wnetDnsAlive while not isWnetDnsAuto { wnetDnsAlive: 1 ~0ms }
+    on wnetDnsSwitch while not isWnetDnsAuto or wnetDnsAlive < 0.5 { emit wnetDnsFlip }
+    //  Screen sleep: the delay row, for the time of its disappearance (same duration).
+    prop idleAlive = 0
+    on change isIdleOn while isIdleOn { idleAlive: 1 ~0ms }
+    on change isIdleOn while not isIdleOn { idleAlive: 0 ~0ms after 900ms }
+    on idleSwitch while isIdleOn or idleAlive < 0.5 { isIdleOpen = false; emit flipIdle }
+    //  Battery: the charge limit row, for the time of its disappearance (same duration).
+    prop chgAlive = 0
+    on change isChgLimit while isChgLimit { chgAlive: 1 ~0ms }
+    on change isChgLimit while not isChgLimit { chgAlive: 0 ~0ms after 900ms }
+    on chgSwitch while isChgLimit or chgAlive < 0.5 { isChgOpen = false; emit flipChgLimit }
+    on navigateBack while view == notifications { view = root }
+    on navigateBack while view == notificationSettings and isNotifDirect { view = notifications }
+    on navigateBack while view == apps { view = root }
+    on navigateBack while view == appFolder { view = apps }
+    on navigateBack while isInTree and not isBatDirect and not isNotifDirect { emit settingsBack }
+    on navigateBack while view == battery and isBatDirect { view = root }   // Settings: one level up (src/Controller/Settings.luau)
+    on navigateBack while view == capture { view = root }
+    on navigateBack while view == captureEdit { emit captureEditLeave }   // the logic sets view back to root, the edit waits
+    on navigateBack while view == filmEdit { emit filmLeave }             // same for the film montage
+    //  Film editor (Page/FilmEdit.plm): filmPanel of each panel, zoom while cropping, reading head of the strip.
+    let FILM_PANEL_CROP = 1
+    let FILM_PANEL_FILTERS = 2
+    let FILM_PANEL_MUSIC = 3
+    let CROP_ZOOM = 0.84
+    let FILM_GRIP = 14                                   // width of a handle of the strip
+    let FILM_STRIP_X = 48                                // room of the play button
+    let FILM_TRACK = EDIT_WIDTH - 2 * PAD - FILM_STRIP_X - 2 * FILM_GRIP   // strip minus the play button and the handles
+    prop filmZoom = 1 ~settle
+    follow filmZoom = if(filmPanel == FILM_PANEL_CROP, CROP_ZOOM, 1)
+    prop filmHead = 0 ~settle
+    follow filmHead = if(v.duration > 0, v.position / v.duration, 0)
+    on press film_frame_hit { emit filmCropDown(local.x, local.y) }
+    on drag film_frame_hit { emit filmCropMove(local.x, local.y) }
+    on release film_frame_hit { emit filmCropUp }
+    on press film_strip_hit { emit filmStripDown((local.x - FILM_GRIP) / (FILM_TRACK)) }
+    on drag film_strip_hit { emit filmStripMove((local.x - FILM_GRIP) / (FILM_TRACK)) }
+    on release film_strip_hit { emit filmStripUp }
+    on navigateBack while view == bluetooth { emit bluetoothQuit }
+    on navigateBack while view == wifiNetwork { emit wnetQuit; view = wifi }
+    on navigateBack while view == device { view = if(routeDepth <= 1, if(deviceParent == 0, bluetooth, sound), device); emit routeBack; isDeviceOutOpen = false; isDeviceInOpen = false }   // one level up; from the 1st level: page it came from
+    on routeKid { isDeviceOutOpen = false; isDeviceInOpen = false }
+    on change isDeviceGone while isDeviceGone and view == device { view = if(deviceParent == 0, bluetooth, sound); emit routeBack }
+    on navigateBack while view == search { view = root; query = "" }
+    on navigateBack while view == playerDeck and not isDeckDirect { emit collapse }   // large player opened by the drop: no parent page, Escape or Backspace closes it
+    on navigateBack while view == playerDeck and isDeckDirect { view = root }          // opened from the home card: back to home
+    on submit query while view == search { emit hitOpen(nav) }
+    on submit password { emit passwordSend }
+    on submit polkitAnswer { emit polkitSend(0) }
+    on press polkitAnswer { isPolkitFocus = true }
+    on submit toastPolkitAnswer { emit polkitSend(1) }
+    //  Password request toast: the cursor in its field, and the countdown stops while it has it.
+    on change toastPolkitCount { focus toastPolkitAnswer; isToastFocus = true }
+    on change isToastShown while not isToastShown { isToastFocus = false }
+    on submit themeTyped { emit themeSearch }
+    on change isPasswordOpen while isPasswordOpen { focus password }
+    on submit bluetoothPin { emit bluetoothPairSend }
+    // the engine does not say which box has the cursor: the last pressed, until a switch,
+    // on back, on keyboard loss (the logic also moves it, while typing: IpConfig.feed)
+    on wnetPick(v) { wnetFocus = v }
+    on wnetIpSwitch { wnetFocus = 0 }
+    on wnetDnsSwitch { wnetFocus = 0 }
+    on change view { wnetFocus = 0 }
+    on blur { wnetFocus = 0; isKeyboardTestFocus = false; isToastFocus = false; isPolkitFocus = false }
+    on wifiOpen { view = wifiNetwork }
+    on submit nightFromIn { emit nightFromTyped }
+    on submit nightToIn { emit nightToTyped }
+    on bluetoothOpen { view = device }
+    on soundDeviceOpen { view = device }
+    on appOptions { view = device }
+    on deviceOutMenu { toggle isDeviceOutOpen; isDeviceInOpen = false }
+    on deviceInMenu { toggle isDeviceInOpen; isDeviceOutOpen = false }
+    on routeOut { isDeviceOutOpen = false }
+    on routeMicrophone { isDeviceInOpen = false }
+    on change isBluetoothPairOpen while isBluetoothPairOpen { focus bluetoothPin }
+    on change view while view == bluetooth and isBluetoothOn { emit bluetoothScan(0) }
+    on change isBluetoothWaiting while not isBluetoothWaiting and open and view == bluetooth and isBluetoothOn { emit bluetoothScan(0) }
+    on key Escape while open and isAppMenuShown { isAppMenuShown = false }
+    on key Escape while open and view != root and not isAppMenuShown and not isCaptureEditTyping and not isCaptureEditBubbleOn { emit navigateBack }
+    on key Escape while open and isCaptureEditTyping { emit captureEditTextCancel }   // the page stays
+    on key Escape while open and isCaptureEditBubbleOn { emit captureEditBubbleClose }   // the bubble first
+
+    // ── geometry ────────────────────────────────────────────────
+    //  Panel width: 600 px, wider on a wide page (gum on opening, settle on the way back): THEME_WIDTH on
+    //  the Theme page, EDIT_WIDTH on the image and film editors. The target stays the one of the last wide page during the way back.
+    let editorPage = view == captureEdit or view == filmEdit
+    let widePage = view == theme or editorPage
+    prop wideWidth = 0 ~0ms                     // width of the last wide page opened
+    on change view while widePage { wideWidth: if(editorPage, EDIT_WIDTH, THEME_WIDTH) ~0ms }
+    prop wideOpen = 0 ~gum
+    follow wideOpen = if(widePage, 1, 0)
+    prop wideOpenBack = 0 ~settle
+    follow wideOpenBack = if(widePage, 1, 0)
+    let wideTo = if(editorPage, EDIT_WIDTH, if(view == theme, THEME_WIDTH, wideWidth))   // without waiting for the rule
+    let panelWidthNow  = mix(PANEL_WIDTH, wideTo, if(widePage, wideOpen, wideOpenBack))
+    let CENTER_X = MID
+    //  Opening and closing: bubble gum both ways (wanted by the user:
+    //  the menu pulls back to the center bouncing, as it opens).
+    prop openAmountSpring = 0 ~gum                // width: folded → bar  // bubble gum close
+    follow openAmountSpring = if(bar or open, 1, 0)
+    let openShown = openAmountSpring
+    let isToastOut = isToastShown and not open and (not isDoNotDisturb or isToastPolkit)   // a toast is out (Porthole, Toast)
+    include "src/View/Layout/Porthole.plm"
+    let barHeight = mix(BAR_HEIGHT, BAR_WIDE_HEIGHT, openShown)   // bar height: pill → stretched bar
+    let BAR_Y = barHeight / 2
+    prop panelHeightLate = 0 ~glide               // the panel, lagging behind its height
+    follow panelHeightLate = if(isPanelDropping, 1, 0)
+    prop openAmountSpringBack = 0 ~settle         // opacity without bounce
+    follow openAmountSpringBack = if(bar or open, 1, 0)
+    let wide = smooth(0.35, 0.9, openAmountSpringBack)  // content of the wide bar
+    //  Dots squeezed on opening; when bouncing below the pill (openShown < 0), squeezed as much as it is.
+    let step = mix(DOT_STEP, DOT_TIGHT, smooth(0, 0.8, openShown)) * min(1, mix(foldedWidth, panelWidthNow, openShown) / PILL_WIDTH)
+
+    //  Same order as the `include` of the pages below (checked by pleamar-lint).
+    let contentHeight = pick(view, pg_root.height, pg_notifications.height, pg_settings.height, pg_settings_next.height,
+                         pg_wifi.height, pg_wifi_network.height, pg_vpn.height, pg_bluetooth.height, pg_device.height, pg_search.height, pg_language.height, pg_sound.height,
+                         pg_apps.height, pg_app_folder.height, pg_default_apps.height, pg_fonts.height,
+                         pg_night_light.height, pg_idle.height, pg_display.height,
+                         pg_keyboard.height, pg_battery.height, pg_player_deck.height, pg_capture.height, pageThemeHeight,
+                         pg_capture_edit.height, pg_film_edit.height, pg_notification_settings.height)
+    let panelHeightGoal = PAGE_Y + 2 + contentHeight + PAD
+    let panelHeightTo = if(isPanelDropping, panelHeightGoal, BAR_HEIGHT)
+    prop panelHeightSpring = 38 ~jelly              // = BAR_HEIGHT (literal required)  // pleamar-lint: allow bounce-return -- bubble gum close
+    follow panelHeightSpring = panelHeightTo
+    let panelHeight = panelHeightSpring
+    //  Opening in three steps: the bar stretches (openShown), then the panel unrolls (isPanelDropping),
+    //  then the content blooms (full). Closing (collapse): all at once, toward the center.
+    let STRETCHED = 0.95             // share of the stretch from which the panel starts
+    let UNROLLED = 2                 // px from the bottom from which the panel is unrolled
+    on change openShown > STRETCHED while open { isPanelDropping = true }
+    on change open while open and openShown > STRETCHED { isPanelDropping = true }
+    on change panelHeightSpring > panelHeightGoal - UNROLLED while isPanelDropping { isPanelFull = true }
+    //  Rest thresholds of isMenuFolded, for the place and the speed of both springs.
+    let FOLDED_SHARE = 0.01          // share of the stretch still seen as folded
+    let FOLDED_SHARE_SPEED = 0.1     // … and its speed, per second
+    let FOLDED_HEIGHT = 0.5          // px from the bar height still seen as folded
+    let FOLDED_HEIGHT_SPEED = 5      // … and its speed, px per second
+    let isStretchAtRest = abs(openAmountSpring) < FOLDED_SHARE and abs(vel(openAmountSpring)) < FOLDED_SHARE_SPEED
+    let isHeightAtRest = abs(panelHeightSpring - BAR_HEIGHT) < FOLDED_HEIGHT and abs(vel(panelHeightSpring)) < FOLDED_HEIGHT_SPEED
+    let isPortholeNarrow = abs(portholeStretch) < FOLDED_SHARE and abs(vel(portholeStretch)) < FOLDED_SHARE_SPEED
+    let isPortholeFlat = abs(portholeDrop) < FOLDED_SHARE and abs(vel(portholeDrop)) < FOLDED_SHARE_SPEED
+    let isPortholeAtRest = not isPortholeOpen and isPortholeNarrow and isPortholeFlat
+    let isFoldDone = not (bar or open) and isStretchAtRest and isHeightAtRest and isPortholeAtRest
+    on change isFoldDone while isFoldDone { isMenuFolded = true }
+    on change isFoldDone while not isFoldDone { isMenuFolded = false }
+    let pillWidth = min(mix(foldedWidth, panelWidthNow, openShown), panelWidthNow * PANEL_MAX / PANEL_WIDTH)
+    let pillHeight = max(panelHeight + portholeDepth, barHeight)   // height of the single shape: bar, porthole or panel
+    let pillX = CENTER_X - pillWidth / 2
+
+    //  Under the pages, while Bar.plm is included after them: the preview of the Theme page passes in front of
+    //  this background and behind the content of the bar.
+    //  Theme drop (src/View/Theme/Drip.plm): it falls from the bar to the center, where the new wallpaper opens
+    //  (awww, bin/theme wallpaper). Here, only its clock: seconds since the start of the fall.
+    let THEME_DROP_Y = monitor.height / 2 - BAR_TOP      // the center of the monitor, from the top of this surface
+    prop dropRun = 0
+    //  Runs on after the impact, until the pill is at rest: the drop leaves by this clock, not by the fact.
+    spin dropRun by if((isThemeDrop or dropRun > 0) and dropRun < DRIP_CLOCK_END, 1, 0)
+    on change isThemeDrop while isThemeDrop { dropRun: 0 ~0ms; dropKept: 1 ~0ms }
+    //  The landed drop, on a surface of its own as large as the monitor, there only during the change of wallpaper.
+    prop dropKept = 0
+    on change isThemeCover while not isThemeCover { dropKept: 0 ~settle }
+    surface themeDrop {
+        // pleamar-lint: allow surface-width -- the whole monitor, not the panel
+        size: full, full            // pleamar-lint: allow surface-height -- the whole monitor, not the panel
+        reserve: -1                 // the whole monitor, the band of the pill included
+        level: top
+        keyboard: none
+        screens: menuScreen
+        open: dropKept > 0 and dropRun < DRIP_CLOCK_END
+        DropLanding(dropRun, dropKept, themeDrop.width / 2, themeDrop.height / 2, THEME_DROP_Y - dripBarHeight, BUBBLE_RADIUS,
+                    themeDrop.width, themeDrop.height, theme_drop, background, edge)
+    }
+    //  The pill flattens while it stretches fast, rounds off at the bounce (Motion.Squash),
+    //  on opening as on closing.
+    //  A single shape for the bar and the panel: no joint, so no edge.
+    let pillSpeed = vel(openAmountSpring) * (1 - panelHeightLate) + portholeSpeed
+    //  The wobble of the drop fades out under an open panel: its background would swing without its content.
+    let pillWobble = dropWobble * (1 - panelHeightLate)
+    //  Height of the bar for the drop: the whole pill while no panel is out (closing bounces included), `barHeight` once a
+    //  panel is taller than twice the wide bar; continuous in between.
+    let dripBarHeight = mix(pillHeight, barHeight, smooth(BAR_WIDE_HEIGHT, 2 * BAR_WIDE_HEIGHT, pillHeight))
+    Squash(pillSpeed, CENTER_X, BAR_Y) {
+        DripPill(dropRun, pillWobble, CENTER_X, 0, pillWidth, pillHeight, dripBarHeight, CORNER_RADIUS, BUBBLE_RADIUS, THEME_DROP_Y, background, edge,
+                 bellyWidth: bellyWidth, bellyHeight: bellyHeight)
+        Goo(if(bubbleHang or voiceHang, 1, 0), bubbleX, barHeight + portholeDepth, BUBBLE_RADIUS, background, edge, BUBBLE_DROP, unit: BUBBLE_DROP, isVertical: true,
+            rim_w: 1, wall: BUBBLE_WALL, isHeld: true, isBrisk: calling > 0.5) {
+            group { show: bubbleIn > ALPHA_EPS; opacity: bubbleIn
+                PlayerBubble(player_cover, hasPlayerArt, isPlayerPlaying, clamp(playerElapsed / max(player.length, 1), 0, 1), BUBBLE_RADIUS - BUBBLE_INSET)
+            }
+            group { show: voiceIn > ALPHA_EPS; opacity: voiceIn
+                VoiceBubble(voiceLevel, BUBBLE_RADIUS - BUBBLE_INSET)
+            }
+        }
+        Goo(if(jobHang, 1, 0), pillX + pillWidth, BAR_Y, JOB_RADIUS, background, edge, JOB_UNIT, unit: JOB_UNIT,
+            rim_w: 1, wall: JOB_WALL, isHeld: true) {
+            group { show: jobIn > ALPHA_EPS; opacity: jobIn
+                JobBubble(isJobRing > 0.5, filmProgress, isCaptureMontageDone, recBeat)
+            }
+        }
+    }
+    box { from: pillX + RULE_IN, barHeight; size: pillWidth - 2 * RULE_IN, 1; color: line; opacity: panelHeightLate; show: panelHeightLate > ALPHA_EPS }
+    //  The background catches clicks: nothing goes through the panel.
+    //  The porthole does not: a click on it reaches the window underneath.
+    zone box panelhit { from: pillX, 0; size: pillWidth, max(panelHeight, barHeight); corner: CORNER_RADIUS }
+
+    let CONTENT_CUT = 0.6            // closing: the content is erased before the panel goes back up
+    prop pageFade = 0 ~settle       // the same fade as `progressBack` of Bloom(isPanelFull), read from outside
+    follow pageFade = if(isPanelFull, 1, 0)
+    let pageLive = open or pageFade > CONTENT_CUT   // the panel content may be on screen: otherwise a page frees itself
+    //  The Theme page is built before the click (Page/Theme.plm). Its two flags go back to false here:
+    //  "shown" when the page is left or the menu closes, "built" once the panel content is off screen.
+    on change view while view != theme { isThemeBodyShown = false }
+    on change open while not open { isThemeBodyShown = false }
+    on change pageLive while not pageLive { isThemeBuilt = false }
+    //  The pages are clipped to the panel frame, in the same Squash as its background (Bar.plm):
+    //  the bottom of a page never sticks out of a panel that closes or bounces.
+    Squash(vel(openAmountSpring) * (1 - panelHeightLate), CENTER_X, BAR_Y) {
+        group {
+            clip box { from: pillX, 0; size: pillWidth, pillHeight; corner: CORNER_RADIUS }
+            Bloom(isPanelFull, CENTER_X, PAGE_Y, cut: CONTENT_CUT) {
+                pages view {
+                    include "src/View/Page/Root.plm"
+                    include "src/View/Page/Notifications.plm"
+                    include "src/View/Page/Settings.plm"
+                    include "src/View/Page/Wifi.plm"
+                    include "src/View/Page/WifiNetwork.plm"
+                    include "src/View/Page/Vpn.plm"
+                    include "src/View/Page/Bluetooth.plm"
+                    include "src/View/Page/Device.plm"
+                    include "src/View/Page/Search.plm"
+                    include "src/View/Page/Language.plm"
+                    include "src/View/Page/Sound.plm"
+                    include "src/View/Page/Apps.plm"
+                    include "src/View/Page/AppFolder.plm"
+                    include "src/View/Page/DefaultApps.plm"
+                    include "src/View/Page/Fonts.plm"
+                    include "src/View/Page/NightLight.plm"
+                    include "src/View/Page/Idle.plm"
+                    include "src/View/Page/Display.plm"
+                    include "src/View/Page/Keyboard.plm"
+                    include "src/View/Page/Battery.plm"
+                    include "src/View/Page/PlayerDeck.plm"
+                    include "src/View/Page/Capture.plm"
+                    include "src/View/Page/Theme.plm"
+                    include "src/View/Page/CaptureEdit.plm"
+                    include "src/View/Page/FilmEdit.plm"
+                    include "src/View/Page/NotificationSettings.plm"
+                }
+            }
+        }
+    }
+
+    include "src/View/Layout/PortholeFrame.plm"
+
+    include "src/View/Layout/Bar.plm"
+
+    include "src/View/Layout/Toast.plm"
+
+    // ── keyboard navigation ────────────────────────────────────
+    //  Up / Down pick a row of the page (wrap at the ends), Enter opens it (`navigateTo`: the picked
+    //  row acts like a click), Backspace goes back one level. Search field with the cursor: it keeps
+    //  Enter (`on submit query`) and Backspace (src/Controller/Search.luau: empty field → navigateBack).
+    //  A page without rows counts 0: arrows do nothing there. Search: the 1st result by default
+    //  (the logic sets `nav` back to 0 at each new list).
+    let NAV_ROOT = 3                 // home rows before the favorites (src/View/Page/Root.plm)
+    let navCount = if(view == root, NAV_ROOT,
+                if(view == apps, appFolders.count,
+                if(view == settings, settingsRows.count,
+                if(view == settingsNext, settingsNextRows.count,
+                if(view == search, hits.count, 0)))))
+    //  A folder: the length of the windowed list (`.total`) exists only in the layout,
+    //  not in a `let` (upstream/examples/long-list.plm:51): written in their own rules below.
+    on change view { nav = if(view == search, 0, -1) }
+    //  A single highlight: the mouse picks like the arrows; leaving the picked row turns it off
+    //  (not an exit that arrives after the entry into the neighbor).
+    on navPoint(v) while open and v >= 0 { nav = v }
+    on navPoint(v) while open and v < 0 and nav == -1 - v and view != search { nav = -1 }   // search: the selection stays where it is
+    //  Favorites grid (home): the logic picks the slot (src/Controller/Apps.luau) and writes `nav`, including
+    //  the entry (↓ from "Applications", ↑ from "Notifications") and the exit; the generic rules then stay quiet.
+    //  The search field keeps ← and → (upstream/src/render.rs:7161): on entering the slots, it gives up the keyboard
+    //  (`blur`), and takes it back when the selection leaves or the page changes.
+    let favKeys = open and view == root and favCount > 0
+    let favDown = favKeys and nav >= NAV_ROOT - 1
+    let favUp = favKeys and (nav >= NAV_ROOT or nav <= 0)
+    let favSide = favKeys and nav >= NAV_ROOT
+    on key Down while open and navCount > 0 and not favDown { nav = mod(nav + 1, navCount) }
+    on key Up while open and navCount > 0 and not favUp { nav = if(nav < 0, navCount - 1, mod(nav - 1 + navCount, navCount)) }
+    on key Down while favDown and nav == NAV_ROOT - 1 { blur; isFavBlurred = true }
+    on key Up while favUp and nav <= 0 { blur; isFavBlurred = true }
+    on key Down while favDown { emit appFavDown(nav) }
+    on key Up while favUp { emit appFavUp(nav) }
+    on key Left while favSide { emit appFavLeft(nav) }
+    on key Right while favSide { emit appFavRight(nav) }
+    on change nav while open and isFavBlurred and nav < NAV_ROOT { focus query; isFavBlurred = false }
+    on change view while open and isFavBlurred { focus query; isFavBlurred = false }
+    on key Down while open and view == appFolder and app_folder_list.total > 0 { nav = mod(nav + 1, app_folder_list.total) }
+    on key Up while open and view == appFolder and app_folder_list.total > 0 { nav = if(nav < 0, app_folder_list.total - 1, mod(nav - 1 + app_folder_list.total, app_folder_list.total)) }
+    on key Return while open and nav >= 0 and view != search and not isAppMenuShown { emit navigateTo }
+    on key Return while open and view == search { emit hitOpen(nav) }
+    on submit query while view != search and nav >= 0 and not isAppMenuShown { emit navigateTo }
+    on key BackSpace while open and view != root and not isCaptureEditTyping and not (view == captureEdit and isCaptureEditPicked) { emit navigateBack }
+    on key BackSpace while open and view == captureEdit and isCaptureEditPicked and not isCaptureEditTyping { emit captureEditDelete }
+    on key Delete while open and view == captureEdit and isCaptureEditPicked and not isCaptureEditTyping { emit captureEditDelete }
+    //  Windowed list of a folder: it scrolls to keep the picked row on screen.
+    let navFolderY = nav * (ROW2_HEIGHT + GAP)
+    on change nav while view == appFolder and nav >= 0 { app_folder_list.scroll: clamp(app_folder_list.scroll, navFolderY + ROW2_HEIGHT - app_folder_list.height, navFolderY) ~glide }
+}

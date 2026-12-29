@@ -1,0 +1,284 @@
+// Common to the Wifi, VPN, Bluetooth pages: a "link" (network, profile, device)
+// has the same shape everywhere (src/Core/Support/Links.luau) and is drawn here.
+
+import "../Theme/Tokens.plm"
+import "../Theme/Icons.plm"
+import "../Theme/Type.plm"
+import "../Theme/Motion.plm"
+import "../Component/Surfaces.plm"
+import "../Component/Controls.plm"
+import "../Component/Graph.plm"
+import "../Component/Waiting.plm"
+
+library LinkUi {
+    let NEAR_HEIGHT = ROW2_HEIGHT + SPACE_SMALL                  // a "nearby" row
+    let LINK_HEIGHT = HEAD_HEIGHT + SPACE_SMALL                  // saved card without detail (= Entry, without isToolsRow)
+    let LINK_GAP = GAP                          // between two cards, like Page `gap`
+    let LINK_TOOLS_HEIGHT = CTL_HEIGHT + SPACE_SMALL             // 2nd row of a card (= Entry `isToolsRow`)
+    let NEAR_GAP = GAP                          // between two "nearby" rows
+    let LINE_OPEN = 20                          // margin of the detail of an unfolded card (= Entry)
+    let PASS_HEIGHT = NEAR_HEIGHT + CTL_HEIGHT + SPACE_LARGE      // the same, unfolded into a password prompt
+    let FIELD_X = 50                        // the text of the password field, in the row
+    let FIELD_Y = NEAR_HEIGHT + SPACE_XXS + CTL_HEIGHT / 2    // its middle
+    let FIELD_WIDTH = PAGE_WIDTH - 150              // its box (from x = 40 to "Valider", 10 of gap)
+    let NEAR_TOP = 16                       // line of the name, of the state
+    let NEAR_SUB = 32
+    let NEAR_TAIL = 210                     // room of the buttons, on the right of the name
+    let NEAR_RIGHT = SPACE_MEDIUM                   // from the buttons to the edge
+    let LINK_ICON = 18                      // box of a link icon
+    let CHAIN_Y = 44                        // diagram: line of the nodes, x of the end nodes
+    let CHAIN_X = 34
+    let CHAIN_HIT = SPACE_MEDIUM                    // zone of a node: its diameter plus this
+    let CHAIN_LINK_HIT = 60                 // height of the zone of a link
+    let CHAIN_INSET = SPACE_SMALL                  // from the edge of a node to the start of the link
+    let CHAIN_UP = 24                       // labels above, below the link a—b
+    let CHAIN_DOWN = 22
+    let CHAIN_CAP = 36                      // from the nodes to their caption
+    let CHAIN_NOTE = 128                    // top of the note
+    let ROUTE_HEAD = 86                     // routes diagram: column headers…
+    let ROUTE_HEIGHT = 40                        // …one row (a tunnel, the rest)…
+    let ROUTE_GAP = GAP
+    let ROUTE_COMPUTER = 60                       // …x of the columns, symmetric from edge to edge (like wifi); margin = half of the widest caption…
+    let ROUTE_STEP = (PAGE_WIDTH - 2 * ROUTE_COMPUTER) / 3    // …gap shared out: box, Internet, exit at the right edge
+    let ROUTE_BOX = ROUTE_COMPUTER + ROUTE_STEP
+    let ROUTE_NET = ROUTE_BOX + ROUTE_STEP
+    let ROUTE_EXIT = ROUTE_NET + ROUTE_STEP
+    let ROUTE_MID = (ROUTE_COMPUTER + ROUTE_EXIT) / 2     // middle column (MAP_BLUETOOTH: the radio)
+    let MAP_VPN = 0                         // kind of lane diagram (RouteMap, RouteRow)
+    let MAP_BLUETOOTH = 1
+    let ROUTE_LANE = 64                     // width of a lane
+    let ROUTE_CAP = 12                      // from the exit icon to its caption (on its left, right aligned)…
+    let ROUTE_LABEL_WIDTH = 120                 // …room reserved for the caption: the line stops before it
+    let ASK_NONE = 0                        // `l.ask`: Links.ASK (src/Core/Support/Links.luau)
+    let ASK_WAIT = 2
+    let ICON_GLOBE = 10                     // rank of Icons.globe in LinkIcon (Links.ICON.globe)
+    //  `l.icon`: rank in the list below (src/Core/Support/Links.luau, ICON).
+    //  0: wifi, graded by `l.strength` (0..1).
+    component LinkIcon(icon: number, strength: number, x: number = LINK_ICON / 2, y: number = LINK_ICON / 2, tint: color = ink) {
+        let BARS = 4                                // wifi notches
+        size: LINK_ICON, LINK_ICON
+        Glyph(pick(clamp(floor(strength * BARS), 0, BARS - 1), Icons.wifi1, Icons.wifi2, Icons.wifi3, Icons.wifi4),
+              sz: ICON_LARGE, tone: tint, x: x, y: y, ax: ALPHA_MID, ay: ALPHA_MID) { show: icon == 0 }
+        Glyph(pick(icon, Icons.wifi, Icons.wifiOff, Icons.shield, Icons.laptop, Icons.headphones, Icons.phone,
+                   Icons.keyboard, Icons.mouse, Icons.speaker, Icons.device, Icons.globe),
+              sz: ICON_LARGE, tone: tint, x: x, y: y, ax: ALPHA_MID, ay: ALPHA_MID) { show: icon != 0 }
+    }
+
+    //  Card of a saved link, on one row: name, state; on the right chip, icon, action,
+    //  trash; below, the detail.
+    //  Emits on_act(index) and on_forget(index).
+    //  `l.isLeaving`: forgotten, it disappears (Motion.Vanish); the logic removes it after VANISH_MS.
+    //  `l.uid`, `l.isFresh`, `l.hasMoved`, `l.place`, `l.isUp` (Roster): it blooms on arrival
+    //  (network just saved) and slides as a bubble to its new place `top` (computed
+    //  by the page from `l.place`) when the order changes (Motion.Vanish).
+    //  `l.hasOpt` (VPN): a 2nd row holds the chip on the left, the option `l.opt` (Toggle, emits
+    //  on_opt(index)) and the trash on the right; without it (wifi), all fits on the 1st and on_opt
+    //  is never emitted.
+    //  `l.hasFold`: the detail folds as an accordion behind the DETAILS button, on the 2nd row
+    //  (emits on_info(index)); `l.isUnfolded`, it unfolds as a bubble in the card (Motion.Unfold).
+    //  Without it, the detail is always there and on_info is never emitted.
+    //  `l.canOpen` (Bluetooth): a cog wheel, on the left of the trash, emits on_open(index) (subpage
+    //  of the device); without it, it is absent and on_open is never emitted.
+    component LinkCard(l: record, on_act: event, on_forget: event, on_opt: event, on_info: event, on_open: event, top: number = 0) {
+        let pairsHeight = l.rows * LINE_HEIGHT + 2 * SPACE_SMALL                                      // = Pairs
+        let openRows = l.rows > 0 and (l.isUnfolded or not l.hasFold)
+        let tools = l.hasOpt or (l.hasFold and l.rows > 0)                              // 2nd row
+        let cardHeight = LINK_HEIGHT + if(tools, LINK_TOOLS_HEIGHT, 0) + if(openRows, l.rows * LINE_HEIGHT + LINE_OPEN, 0)   // = Entry; the page adds it up too
+        Vanish(not l.isLeaving, PAGE_WIDTH, cardHeight, card, corner: RADIUS_CARD,
+              uid: l.uid, isFresh: l.isFresh, hasMoved: l.hasMoved, top: top, rank: l.place, isUp: l.isUp) { whole {
+        Entry(l.name, l.sub, l.state, isToolsRow: tools) {
+            tail {
+                Chip(l.chip) { show: l.hasChip and not l.hasOpt }
+                LinkIcon(l.icon, l.strength, tint: dim)
+                Button(l.act, on_act, isEnabled: l.isActOn, arg: l.index)
+                IconButton(Icons.cog, on_open, isEnabled: not l.isLeaving, arg: l.index) { show: l.canOpen }
+                DangerButton(on_forget, isEnabled: l.canForget, arg: l.index)    // always 1st row, far right
+            }
+            chips {
+                Chip(l.chip) { show: l.hasChip and l.hasOpt }
+                Fold("DETAILS", l.isUnfolded, on_info, arg: l.index) { show: l.hasFold and l.rows > 0 }
+            }
+            tools {
+                Meta(l.opt) { show: l.hasOpt }
+                Toggle(l.isOptOn, on_opt, arg: l.index, isEnabled: not l.isLeaving, w: TOGGLE_WIDTH, h: TOGGLE_HEIGHT, knob: KNOB_RADIUS) { show: l.hasOpt }
+            }
+            Pairs(l.keys, l.vals, l.rows) { show: l.rows > 0 and not l.hasFold }
+            Unfold(l.isUnfolded, PAGE_WIDTH - SPACE_XXL, 0, pairsHeight, card, green, corner: RADIUS_CTL, isBare: true) {
+                show: l.rows > 0 and l.hasFold
+                Pairs(l.keys, l.vals, l.rows)
+            }
+        }
+        } }
+    }
+
+    //  Row of a link in range, not yet saved. Emits on_act(index).
+    //  Life cycle (Motion.Vanish, `shouldPop`): it blooms on arrival (network found), swaps
+    //  as a bubble when the order changes, deflates on leaving (saved, out of range:
+    //  `l.isLeaving`, kept Links.PART_MS by the logic).
+    //  `l.ask` (Bluetooth pairing question, without field): 1, ✕ (cancel) is added on
+    //  the left of the button ("VALIDER"); ASK_WAIT, ✕ alone (code to type on the device).
+    //  `l.isAsking`: the row itself unfolds (Motion.Unfold) into a password prompt:
+    //  name and icon stay in place, ✕ (cancel) replaces the button, the field opens below
+    //  with "Valider" (send). The field (`input`, scene state) is placed by the page, only
+    //  once, at FIELD_X, FIELD_Y of the row that asks (no copy per row).
+    component NearRow(l: record, on_act: event, send: event, cancel: event, top: number = 0) {
+        Vanish(not l.isLeaving, PAGE_WIDTH, if(l.isAsking, PASS_HEIGHT, NEAR_HEIGHT), card, corner: RADIUS_CARD, shouldPop: true,
+              uid: l.uid, isFresh: l.isFresh, hasMoved: l.hasMoved, top: top, rank: l.place, isUp: l.isUp) { whole {
+        Unfold(l.isAsking, PAGE_WIDTH, NEAR_HEIGHT, PASS_HEIGHT, card, green, corner: RADIUS_CARD) {
+            LinkIcon(l.icon, l.strength, ICON_X, NEAR_HEIGHT / 2)
+            TwoLines(l.name, l.sub, w: PAGE_WIDTH - NEAR_TAIL, subTone: if(l.state == STATE_BUSY, amber, dim), titleY: NEAR_TOP, subY: NEAR_SUB)
+            row { at: PAGE_WIDTH - NEAR_RIGHT, NEAR_HEIGHT / 2; anchor: right middle; gap: SPACE_SMALL; align: center
+                IconButton(Icons.close, cancel, tone: card, fg: dim) { show: l.isAsking or l.ask != ASK_NONE }
+                Button(l.act, on_act, isEnabled: l.isActOn and not l.isLeaving, arg: l.index) { show: not l.isAsking and l.ask != ASK_WAIT }
+            }
+            group {
+                show: l.isAsking
+                Field(FIELD_WIDTH) { move: FIELD_X - FIELD_PAD, FIELD_Y - CTL_HEIGHT / 2 }
+                row { at: PAGE_WIDTH - FIELD_PAD, FIELD_Y; anchor: right middle
+                    Button("CONFIRM", send, w: SEND_WIDTH)
+                }
+            }
+        }
+        } }
+    }
+
+    //  Lane diagram of a link page. At the top, the columns; below, the rows (slot:
+    //  RouteRow, placed by the page in a Pile of height `h`), under translucent
+    //  lanes that cross them. Like Chain: hovering a column shows its `*_info`
+    //  in the bottom note, a row (RouteRow, `isRowOn`) `row_info`, `idle` otherwise.
+    //  `kind`: MAP_VPN, the routes (this PC, the box `b`, Internet `c`, the exit);
+    //  MAP_BLUETOOTH, the Bluetooth links (this PC, the radio `b` in the middle, the devices): no `c`.
+    //  Column titles fixed here (the title of `b` of the VPN comes from the logic: `b_title`).
+    component RouteMap(pc_sub: text, b_title: text, b_sub: text, c_sub: text, exit_sub: text, h: number,
+                       idle: text, pc_info: text, b_info: text, c_info: text, exit_info: text,
+                       row_info: text, isRowOn: bool, kind: number = MAP_VPN, w: number = PAGE_WIDTH) {
+        let mapHeight = ROUTE_HEAD + h
+        let hitSpan = NODE_RADIUS * 2 + CHAIN_HIT
+        let isVpn = kind == MAP_VPN
+        let boxX = if(isVpn, ROUTE_BOX, ROUTE_MID)
+        let ROW_NOTE = 5                            // rank of row_info in the pick of the note
+        let pickAt = if(pc_hit.hover > 0.5, 1, 0) + if(b_hit.hover > 0.5, 2, 0) + if(c_hit.hover > 0.5, 3, 0) + if(exit_hit.hover > 0.5, 4, 0)
+        size: w, mapHeight + ROUTE_GAP + note.height
+        Node(Icons.laptop, ROUTE_COMPUTER, NODE_RADIUS, 1, hot: pc_hit.hover)
+        Node(Icons.router, boxX, NODE_RADIUS, 1, hot: b_hit.hover) { show: isVpn }
+        Node(Icons.bluetooth, boxX, NODE_RADIUS, 1, hot: b_hit.hover) { show: not isVpn }
+        Node(Icons.globe, ROUTE_NET, NODE_RADIUS, 1, hot: c_hit.hover) { show: isVpn }
+        Node(Icons.server, ROUTE_EXIT, NODE_RADIUS, 1, hot: exit_hit.hover) { show: isVpn }
+        Node(Icons.device, ROUTE_EXIT, NODE_RADIUS, 1, hot: exit_hit.hover) { show: not isVpn }
+        zone box pc_hit { from: ROUTE_COMPUTER - hitSpan / 2, NODE_RADIUS - hitSpan / 2; size: hitSpan, hitSpan; label: "This PC" }
+        zone box b_hit { from: boxX - hitSpan / 2, NODE_RADIUS - hitSpan / 2; size: hitSpan, hitSpan; label: b_title }
+        zone box c_hit { from: ROUTE_NET - hitSpan / 2, NODE_RADIUS - hitSpan / 2; size: hitSpan, hitSpan; active: isVpn; label: "Internet" }
+        zone box exit_hit { from: ROUTE_EXIT - hitSpan / 2, NODE_RADIUS - hitSpan / 2; size: hitSpan, hitSpan; label: if(isVpn, "Exit", "Devices") }
+        Caption("This PC", pc_sub, ROUTE_COMPUTER, 2 * NODE_RADIUS + SPACE_LARGE)
+        Caption(b_title, b_sub, boxX, 2 * NODE_RADIUS + SPACE_LARGE)
+        Caption("Internet", c_sub, ROUTE_NET, 2 * NODE_RADIUS + SPACE_LARGE) { show: isVpn }
+        Caption("Exit", exit_sub, ROUTE_EXIT, 2 * NODE_RADIUS + SPACE_LARGE) { show: isVpn }
+        Caption("Devices", exit_sub, ROUTE_EXIT, 2 * NODE_RADIUS + SPACE_LARGE) { show: not isVpn }
+        column { at: 0, ROUTE_HEAD; children }
+        Lane(ROUTE_COMPUTER, ROUTE_HEAD - SPACE_SMALL, ROUTE_LANE, h + SPACE_SMALL)
+        Lane(boxX, ROUTE_HEAD - SPACE_SMALL, ROUTE_LANE, h + SPACE_SMALL)
+        Lane(ROUTE_NET, ROUTE_HEAD - SPACE_SMALL, ROUTE_LANE, h + SPACE_SMALL) { show: isVpn }
+        column note { at: 0, mapHeight + ROUTE_GAP
+            Note(pick(if(isRowOn and pickAt == 0, ROW_NOTE, pickAt), idle, pc_info, b_info, c_info, exit_info, row_info), w: w)
+        }
+    }
+
+    //  Row of the lane diagram: from the PC to its end, the icon of the end and its caption (name, state).
+    //  MAP_VPN: a sheath (tunnel, `l.state` = STATE_ON) or a line (direct), globe or
+    //  server exit. MAP_BLUETOOTH: radio dotted (connected) or dashed (saved), the icon of
+    //  the device (`l.icon`). Like a "nearby" row (Motion.Vanish `shouldPop`): it blooms
+    //  when a link arrives, deflates when it leaves, slides when the order changes. `isLive`:
+    //  dots flow in it (active link). Hover: enter(index) then leave(index) (note under
+    //  the diagram, RouteMap `row_info`). The zone is outside the Vanish slot (a zone in a slot
+    //  is not seen by rules): placed at `top`, the target place.
+    component RouteRow(l: record, isLive: bool, enter: event, leave: event, top: number = 0, kind: number = MAP_VPN, w: number = PAGE_WIDTH) {
+        let centerY = ROUTE_HEIGHT / 2
+        let on = l.state == STATE_ON
+        let isVpn = kind == MAP_VPN
+        zone box hit { from: 0, top; size: w, ROUTE_HEIGHT; corner: RADIUS_CARD; active: not l.isLeaving; label: l.name }
+        on enter hit { emit enter(l.index) }
+        on leave hit { emit leave(l.index) }
+        Vanish(not l.isLeaving, w, ROUTE_HEIGHT, background, corner: RADIUS_CARD, shouldPop: true,
+              uid: l.uid, isFresh: l.isFresh, hasMoved: l.hasMoved, top: top, rank: l.place, isUp: l.isUp) { whole {
+            box { from: 0, 0; size: w, ROUTE_HEIGHT; corner: RADIUS_CARD; color: hover; opacity: hit.hover * ALPHA_FULL }
+            Link(ROUTE_COMPUTER + NODE_SMALL, centerY, ROUTE_EXIT - NODE_SMALL - 2 * ROUTE_CAP - ROUTE_LABEL_WIDTH, centerY,
+                 if(isVpn, if(on, TUNNEL, WIRE), if(on, RADIO, SAVED)), isLive and (isVpn or on))
+            Hub(Icons.laptop, ROUTE_COMPUTER, centerY, w: 2 * NODE_SMALL, h: 2 * NODE_SMALL, lit: if(on, 1, 0))
+            //  A `pick(…)` does not pass two components (engine): one node per possible icon.
+            Node(Icons.globe, ROUTE_EXIT, centerY, if(on, 1, 0), r: NODE_SMALL, hot: hit.hover) { show: isVpn and l.icon == ICON_GLOBE }
+            Node(Icons.server, ROUTE_EXIT, centerY, if(on, 1, 0), r: NODE_SMALL, hot: hit.hover) { show: isVpn and l.icon != ICON_GLOBE }
+            Node("", ROUTE_EXIT, centerY, if(on, 1, 0), r: NODE_SMALL, hot: hit.hover, glyph: l.icon) { show: not isVpn }
+            Caption(l.name, l.sub, ROUTE_EXIT - NODE_SMALL - ROUTE_CAP, centerY - CAP_GAP / 2, isEnd: true)
+        } }
+    }
+
+    //  Chain of three nodes a — b — c (PC, box, Internet…): links `ab` and `bc` of kind
+    //  Graph.*, labels above and below `ab`, optional chip on `bc`.
+    //  Diagram A — B — C. Hovering a node or a link shows its `*_info` in the bottom note,
+    //  `idle` otherwise. The height follows that of the note.
+    component Chain(a_icon: text, a_title: text, a_sub: text, a_lit: number,
+                    b_icon: text, b_title: text, b_sub: text, b_lit: number,
+                    c_icon: text, c_title: text, c_sub: text, c_lit: number,
+                    ab_kind: number, isFirstLinkLive: bool, ab_top: text, ab_bottom: text,
+                    bc_kind: number, isSecondLinkLive: bool, badge: text, isBadgeOn: bool,
+                    idle: text, a_info: text, b_info: text, c_info: text, ab_info: text, bc_info: text,
+                    w: number = PAGE_WIDTH) {
+        let y = CHAIN_Y
+        let chainLeftX = CHAIN_X; let chainMiddleX = w / 2; let chainRightX = w - CHAIN_X
+        let hitSpan = NODE_RADIUS * 2 + CHAIN_HIT
+        let pickAt = if(a_hit.hover > 0.5, 1, 0) + if(b_hit.hover > 0.5, 2, 0) + if(c_hit.hover > 0.5, 3, 0) + if(ab_hit.hover > 0.5, 4, 0) + if(bc_hit.hover > 0.5, 5, 0)
+        size: w, CHAIN_NOTE + note.height
+        Small(ab_top, x: (chainLeftX + chainMiddleX) / 2, y: y - CHAIN_UP, ax: ALPHA_MID, ay: ALPHA_MID)
+        Small(ab_bottom, x: (chainLeftX + chainMiddleX) / 2, y: y + CHAIN_DOWN, ax: ALPHA_MID, ay: ALPHA_MID)
+        Link(chainLeftX + NODE_RADIUS + CHAIN_INSET, y, chainMiddleX - NODE_RADIUS - CHAIN_INSET, y, ab_kind, isFirstLinkLive)
+        Link(chainMiddleX + NODE_RADIUS + CHAIN_INSET, y, chainRightX - NODE_RADIUS - CHAIN_INSET, y, bc_kind, isSecondLinkLive)
+        Badge(Icons.shield, badge, (chainMiddleX + chainRightX) / 2, y) { show: isBadgeOn }
+        Node(a_icon, chainLeftX, y, a_lit, hot: a_hit.hover)
+        Node(b_icon, chainMiddleX, y, b_lit, hot: b_hit.hover)
+        Node(c_icon, chainRightX, y, c_lit, hot: c_hit.hover)
+        Caption(a_title, a_sub, chainLeftX, y + CHAIN_CAP)
+        Caption(b_title, b_sub, chainMiddleX, y + CHAIN_CAP)
+        Caption(c_title, c_sub, chainRightX, y + CHAIN_CAP)
+        zone box a_hit { from: chainLeftX - hitSpan / 2, y - hitSpan / 2; size: hitSpan, hitSpan; label: a_title }
+        zone box b_hit { from: chainMiddleX - hitSpan / 2, y - hitSpan / 2; size: hitSpan, hitSpan; label: b_title }
+        zone box c_hit { from: chainRightX - hitSpan / 2, y - hitSpan / 2; size: hitSpan, hitSpan; label: c_title }
+        zone box ab_hit { from: chainLeftX + hitSpan / 2, y - CHAIN_LINK_HIT / 2; size: chainMiddleX - chainLeftX - hitSpan, CHAIN_LINK_HIT; label: ab_top }
+        zone box bc_hit { from: chainMiddleX + hitSpan / 2, y - CHAIN_LINK_HIT / 2; size: chainRightX - chainMiddleX - hitSpan, CHAIN_LINK_HIT; label: "Link" }
+        row note { at: 0, CHAIN_NOTE
+            Note(pick(pickAt, idle, a_info, b_info, c_info, ab_info, bc_info), w: w)
+        }
+    }
+
+    let WAIT_ROUTES = 2                     // grey rows of an awaited RouteMap (menu.plm holds their places)
+    let WAIT_ROUTE_NAME = 70
+    let WAIT_ROUTE_SUB = 46
+    //  One grey row of the routes diagram.
+    component WaitRoute(tone: color) {
+        let centerY = ROUTE_HEIGHT / 2
+        let textEnd = ROUTE_EXIT - NODE_SMALL - ROUTE_CAP
+        let start = ROUTE_COMPUTER + NODE_SMALL
+        // pleamar-lint: allow redrawn-shape -- fake node of the map while awaited, no button
+        box { from: ROUTE_COMPUTER - NODE_SMALL, centerY - NODE_SMALL; size: 2 * NODE_SMALL, 2 * NODE_SMALL; corner: RADIUS_CARD; color: tone }
+        box { from: start, centerY - 1; size: textEnd - ROUTE_CAP - ROUTE_LABEL_WIDTH - start, 2; color: tone }
+        WaitText(textEnd - WAIT_ROUTE_NAME, centerY - SPACE_SMALL, WAIT_ROUTE_NAME, tone)
+        WaitText(textEnd - WAIT_ROUTE_SUB, centerY + SPACE_SMALL, WAIT_ROUTE_SUB, tone)
+        // pleamar-lint: allow redrawn-shape -- exit node of the map while awaited, no button
+        ellipse { at: ROUTE_EXIT, centerY; radius: NODE_SMALL; color: tone }
+    }
+    //  The grey rows, in one tone: `shown` of the `rowSlots` (a constant).
+    component WaitRouteRows(tone: color, rowSlots: number, shown: number) {
+        repeat i in 0..rowSlots { group { move: 0, i * (ROUTE_HEIGHT + ROUTE_GAP); show: i < shown; WaitRoute(tone) } }
+    }
+    //  The awaited rows of a RouteMap, during `isWaiting`; the light runs while `isSeen`.
+    component WaitRoutes(isWaiting: bool, isSeen: bool, rowSlots: number = WAIT_ROUTES, shown: number = rowSlots) {
+        let all = max(shown * (ROUTE_HEIGHT + ROUTE_GAP) - ROUTE_GAP, 0)
+        size: PAGE_WIDTH, all
+        WaitGate(PAGE_WIDTH, all, isWaiting) {
+            WaitRouteRows(WAIT_TONE, rowSlots, shown)
+            WaitLight(PAGE_WIDTH, all, WAIT_LIGHT, isWaiting and isSeen, delay: WAIT_DELAY) {
+                leading { WaitRouteRows(WAIT_LIT_TONE, rowSlots, shown) }
+                trailing { WaitRouteRows(WAIT_LIT_TONE, rowSlots, shown) }
+            }
+        }
+    }
+}

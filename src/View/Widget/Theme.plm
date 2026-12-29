@@ -1,0 +1,361 @@
+// Specific to the Theme page: preview with mini menu, Dark/Light toggle, linked color swatches,
+// underlined tabs, toolbar of the grid, slot of the image grid.
+
+import "../Theme/Tokens.plm"
+import "../Theme/Icons.plm"
+import "../Theme/Type.plm"
+import "../Theme/Motion.plm"
+import "../Component/Surfaces.plm"
+import "../Component/Controls.plm"
+import "../Component/Waiting.plm"
+
+library ThemeUi {
+    let THEME_INNER_WIDTH        = THEME_WIDTH - 2 * PAD   // usable width of the wide page
+    let PREVIEW_HEIGHT      = 383                 // low enough for the 2nd row of thumbnails to fit under the ceiling of Page (PAGE_MAX_HEIGHT)
+    let PREVIEW_FADE   = 80                  // bottom of the preview faded into the panel background
+    let PREVIEW_SHADE_HEIGHT = 120                // height of the `background` veil under the pill (workspace dots more readable)
+    let PREVIEW_SHADE_ALPHA = 1                  // opacity of that veil at the top edge; zero at PREVIEW_SHADE_HEIGHT
+    let PATH_HEIGHT    = 16                  // line "Choisis une image dans la galerie"
+    let PREVIEW_REST   = PREVIEW_HEIGHT - PAGE_Y - PAGE_HEAD_HEIGHT - 3 * GAP - PATH_HEIGHT   // from that line to the bottom of the preview
+    let MINI_WIDTH    = 280                 // mini menu placed at the top center of the preview, in solid blocks
+    let MINI_Y    = 100
+    let MINI_PAD  = 10                  // inner margin of the card
+    let MINI_GAP  = 10                  // between top band, header and list
+    let MINI_TOP_HEIGHT = 8                  // top band
+    let MINI_DOTS = 3                   // its small dots, on the left
+    let MINI_DOT  = 8
+    let MINI_DOT_STEP = 12
+    let MINI_MID_WIDTH = 50                 // its short bar, in the center
+    let MINI_BAR  = 6                   // thickness of a bar
+    let MINI_LONG_WIDTH = 70                // its thin long bar, on the right
+    let MINI_THIN = 4
+    let MINI_HEAD_HEIGHT = 16                // header row: dot, medium bar, pill
+    let MINI_HEAD_WIDTH = 90
+    let MINI_PILL_WIDTH = 36
+    let MINI_PILL_HEIGHT = 14
+    let MINI_ROWS = 3                   // list rows
+    let MINI_ROW  = 40
+    let MINI_ROW_GAP = 6
+    let MINI_ROW_DOT = 20
+    let MINI_LINE = 90                  // 1st bar of a row
+    let MINI_LINE2 = 60                 // 2nd bar, paler
+    let MINI_LINE_GAP = 6
+    let MINI_BUTTON_WIDTH = 36                 // small button on the right of a row
+    let MINI_BUTTON_HEIGHT = 14
+    let MINI_HEAD_Y = MINI_PAD + MINI_TOP_HEIGHT + MINI_GAP
+    let MINI_LIST_Y = MINI_HEAD_Y + MINI_HEAD_HEIGHT + MINI_GAP
+    let MINI_HEIGHT    = MINI_LIST_Y + MINI_ROWS * MINI_ROW + (MINI_ROWS - 1) * MINI_ROW_GAP + MINI_PAD
+    let SEG_WIDTH     = 88                  // one half of the Dark/Light toggle
+    let SWATCH_RADIUS      = 13                  // color swatch (radius)
+    let SWATCH_ON     = 19                  // chosen swatch (radius, ring included)
+    let SWATCH_STEP   = 126                 // distance between two swatches (and width of their label)
+    let SWATCH_COUNT      = 4
+    let SWATCH_RING   = 2                   // ring of the chosen swatch
+    let SWATCH_NAME_Y = 2 * SWATCH_ON + SPACE_MEDIUM    // label under the swatch
+    let SWATCH_BARS   = 3                   // small bars under the chosen one
+    let SWATCH_BAR_WIDTH  = 12
+    let SWATCH_BAR_HEIGHT  = 3
+    let SWATCH_TXT_HEIGHT  = 13                  // one line of label (name, then hex code)
+    let SWATCH_COL_HEIGHT  = SWATCH_NAME_Y + 2 * SWATCH_TXT_HEIGHT + SPACE_SMALL + SWATCH_BAR_HEIGHT   // swatch, name, code, bars
+    let SWATCH_DOT    = 4                   // dots between the swatches: line, then gap
+    let SWATCH_DOTS   = 47                  // (SWATCH_COUNT - 1) * SWATCH_STEP / (2 * SWATCH_DOT)
+    let PREVIEW_SEGMENT_BOTTOM  = 20                  // Dark/Light toggle: above the bottom of the preview
+    let TAB_WIDTH     = 170
+    let TAB_HEIGHT     = 34
+    let TAB_LINE  = 2                   // underline of the active tab
+    let GRID_WIDTH    = 940                 // grid and its toolbar, centered
+    let CELL_GAP  = 10
+    let THEME_FIELD_PAD = 12
+    let THEME_INPUT_X   = THEME_FIELD_PAD + ICON_SMALL + SPACE_SMALL   // input after the magnifier
+    let THEME_SEARCH_WIDTH  = 234
+    let THUMB_RING = 2                  // edge of the chosen thumbnail
+
+    //  Grey mini menu at (`x`, `y`), where the one of the preview will be: its block of `tone` and its rows of `mark`.
+    component WaitMiniMenu(x: number, y: number, tone: color, mark: color) {
+        box { from: x, y; size: MINI_WIDTH, MINI_HEIGHT; corner: RADIUS_CARD; color: tone }
+        repeat i in 0..MINI_ROWS {
+            box { from: x + MINI_PAD, y + MINI_LIST_Y + i * (MINI_ROW + MINI_ROW_GAP); size: MINI_WIDTH - 2 * MINI_PAD, MINI_ROW; corner: RADIUS_CHIP; color: mark }
+        }
+    }
+
+    //  Preview (full width `w`, like PlayerBackdrop, without blur): the chosen image in `cover` in a frame of `w` × `h` (`h` ≥ PREVIEW_HEIGHT),
+    //  solid down to PREVIEW_HEIGHT - PREVIEW_FADE then faded into the panel background down to the bottom of the frame; in the top PREVIEW_HEIGHT,
+    //  in the center a mini menu in the colors of the preview, and what it contains (the toggle) centered at the bottom of that PREVIEW_HEIGHT.
+    //  At each change of `tiles`, `shot` arrives as tiles (Motion.Tiles) over `prev` (the image before). `panel`: real
+    //  background of the panel (veil under the pill). `isWaiting`: the current wallpaper is not known yet (grey mini menu
+    //  with its passing light, both only while there is no image).
+    component Preview(shot: image, hasShot: bool, background: color, card: color, ink: color, accent: color, w: number = THEME_WIDTH,
+                      prev: image = shot, hasPrevious: bool = false, tiles: number = 0, h: number = PREVIEW_HEIGHT, panel: color = background,
+                      isWaiting: bool = false) {
+        let miniX = (w - MINI_WIDTH) / 2
+        let miniInnerWidth = MINI_WIDTH - 2 * MINI_PAD
+        let pale = mix(ink, background, 0.5)       // paler ink
+        size: w, h
+        group { mask: 0, PREVIEW_HEIGHT - PREVIEW_FADE to 0, h   // gradient toward the panel background
+            group {
+                box { from: 0, 0; size: w, h; color: card; opacity: ALPHA_DIM }
+                clip box { from: 0, 0; size: w, h }
+                Tiles(tiles, w, h, isHeld: not hasShot) {
+                    under { image prev { at: 0, 0; size: w, h; fit: cover; show: hasPrevious } }
+                    image shot { at: 0, 0; size: w, h; fit: cover; show: hasShot }
+                }
+            }
+        }
+        group { show: hasShot or hasPrevious; mask: 0, 0 to 0, PREVIEW_SHADE_HEIGHT   // image visible (preview or current wallpaper)
+            box { from: 0, 0; size: w, PREVIEW_SHADE_HEIGHT; color: panel; opacity: PREVIEW_SHADE_ALPHA }
+        }
+        group { show: isWaiting and not (hasShot or hasPrevious)
+            WaitMiniMenu(miniX, MINI_Y, WAIT_TONE, WAIT_LIT_TONE)
+            WaitLight(w, h, WAIT_LIGHT, isWaiting and not (hasShot or hasPrevious)) {
+                leading { WaitMiniMenu(miniX, MINI_Y, WAIT_LIT_TONE, WAIT_LIT_SIGN) }
+                trailing { WaitMiniMenu(miniX, MINI_Y, WAIT_LIT_TONE, WAIT_LIT_SIGN) }
+            }
+        }
+        group { show: hasShot or hasPrevious   // mini menu: preview or current wallpaper
+            box { from: miniX, MINI_Y; size: MINI_WIDTH, MINI_HEIGHT; corner: RADIUS_CARD; color: background }
+            repeat d in 0..MINI_DOTS {
+                box { from: miniX + MINI_PAD + d * MINI_DOT_STEP, MINI_Y + MINI_PAD; size: MINI_DOT, MINI_DOT; corner: MINI_DOT / 2; color: pale }
+            }
+            box { from: miniX + (MINI_WIDTH - MINI_MID_WIDTH) / 2, MINI_Y + MINI_PAD + (MINI_TOP_HEIGHT - MINI_BAR) / 2; size: MINI_MID_WIDTH, MINI_BAR; corner: RADIUS_CHIP; color: ink }
+            box { from: miniX + MINI_WIDTH - MINI_PAD - MINI_LONG_WIDTH, MINI_Y + MINI_PAD + (MINI_TOP_HEIGHT - MINI_THIN) / 2; size: MINI_LONG_WIDTH, MINI_THIN; corner: RADIUS_CHIP; color: pale }
+            box { from: miniX + MINI_PAD, MINI_Y + MINI_HEAD_Y; size: MINI_HEAD_HEIGHT, MINI_HEAD_HEIGHT; corner: MINI_HEAD_HEIGHT / 2; color: pale }
+            box { from: miniX + MINI_PAD + MINI_HEAD_HEIGHT + MINI_GAP, MINI_Y + MINI_HEAD_Y + (MINI_HEAD_HEIGHT - MINI_BAR) / 2; size: MINI_HEAD_WIDTH, MINI_BAR; corner: RADIUS_CHIP; color: ink }
+            box { from: miniX + MINI_WIDTH - MINI_PAD - MINI_PILL_WIDTH, MINI_Y + MINI_HEAD_Y + (MINI_HEAD_HEIGHT - MINI_PILL_HEIGHT) / 2; size: MINI_PILL_WIDTH, MINI_PILL_HEIGHT; corner: MINI_PILL_HEIGHT / 2; color: accent }
+            repeat i in 0..MINI_ROWS {
+                box { from: miniX + MINI_PAD, MINI_Y + MINI_LIST_Y + i * (MINI_ROW + MINI_ROW_GAP); size: miniInnerWidth, MINI_ROW; corner: RADIUS_CHIP; color: card }
+                box { from: miniX + 2 * MINI_PAD, MINI_Y + MINI_LIST_Y + i * (MINI_ROW + MINI_ROW_GAP) + (MINI_ROW - MINI_ROW_DOT) / 2; size: MINI_ROW_DOT, MINI_ROW_DOT; corner: MINI_ROW_DOT / 2; color: pale }
+                box { from: miniX + 2 * MINI_PAD + MINI_ROW_DOT + MINI_PAD, MINI_Y + MINI_LIST_Y + i * (MINI_ROW + MINI_ROW_GAP) + (MINI_ROW - 2 * MINI_BAR - MINI_LINE_GAP) / 2; size: MINI_LINE, MINI_BAR; corner: RADIUS_CHIP; color: ink }
+                box { from: miniX + 2 * MINI_PAD + MINI_ROW_DOT + MINI_PAD, MINI_Y + MINI_LIST_Y + i * (MINI_ROW + MINI_ROW_GAP) + (MINI_ROW + MINI_LINE_GAP) / 2; size: MINI_LINE2, MINI_BAR; corner: RADIUS_CHIP; color: pale }
+                box { from: miniX + MINI_WIDTH - 2 * MINI_PAD - MINI_BUTTON_WIDTH, MINI_Y + MINI_LIST_Y + i * (MINI_ROW + MINI_ROW_GAP) + (MINI_ROW - MINI_BUTTON_HEIGHT) / 2; size: MINI_BUTTON_WIDTH, MINI_BUTTON_HEIGHT; corner: MINI_BUTTON_HEIGHT / 2; color: if(i == 0, accent, pale) }
+            }
+        }
+        row { at: w / 2, PREVIEW_HEIGHT - PREVIEW_SEGMENT_BOTTOM; anchor: center bottom; gap: 0; children }
+    }
+
+    //  Icon and label side by side, centered on (`x`, `y`): one choice among several, `isOn` when it is the active one.
+    component IconLabel(icon: text, label: text, isOn: bool, x: number, y: number) {
+        row { at: x, y; anchor: center middle; gap: SPACE_SMALL; align: center
+            Glyph(icon, sz: ICON_SMALL, tone: if(isOn, ink, dim))
+            Label(label, tone: if(isOn, ink, dim))
+        }
+    }
+
+    //  Segmented toggle with two halves (icon + label): `isFirst` true, the 1st one is active. Emits press(0) or press(1).
+    //  `isEnabled` false: greyed, no click.
+    component Segmented(press: event, isFirst: bool, icon_a: text, label_a: text, icon_b: text, label_b: text, isEnabled: bool = true) {
+        prop popAlpha = 0 ~gum
+        prop popBack = 0 ~gum
+        size: 2 * SEG_WIDTH, CTL_HEIGHT
+        group { opacity: if(isEnabled, ALPHA_FULL, ALPHA_OFF)
+            box { from: 0, 0; size: 2 * SEG_WIDTH, CTL_HEIGHT; corner: RADIUS_CTL; color: card; opacity: ALPHA_SOFT }
+            Pop(popAlpha, SEG_WIDTH / 2, CTL_HEIGHT / 2) {
+                box { from: 0, 0; size: SEG_WIDTH, CTL_HEIGHT; corner: RADIUS_CTL; color: mix(card2, green, 0.5); show: isFirst }
+            }
+            Pop(popBack, SEG_WIDTH + SEG_WIDTH / 2, CTL_HEIGHT / 2) {
+                box { from: SEG_WIDTH, 0; size: SEG_WIDTH, CTL_HEIGHT; corner: RADIUS_CTL; color: mix(card2, green, 0.5); show: not isFirst }
+            }
+            IconLabel(icon_a, label_a, isFirst, SEG_WIDTH / 2, CTL_HEIGHT / 2)
+            IconLabel(icon_b, label_b, not isFirst, SEG_WIDTH + SEG_WIDTH / 2, CTL_HEIGHT / 2)
+        }
+        zone box hit_a { from: 0, 0; size: SEG_WIDTH, CTL_HEIGHT; corner: RADIUS_CTL; cursor: if(isEnabled, pointer, default); active: isEnabled }
+        zone box hit_b { from: SEG_WIDTH, 0; size: SEG_WIDTH, CTL_HEIGHT; corner: RADIUS_CTL; cursor: if(isEnabled, pointer, default); active: isEnabled }
+        on enter hit_a { impulse popAlpha POP_KICK }
+        on enter hit_b { impulse popBack POP_KICK }
+        on press hit_a { emit press(0) }
+        on press hit_b { emit press(1) }
+    }
+
+    //  Separation rule; `level` (0 to 1) fills it in green as a glowing trail while `isLive` (application).
+    component Rule(w: number = THEME_INNER_WIDTH, level: number = 0, isLive: bool = false) {
+        size: w, 1
+        box { from: 0, 0; size: w, 1; color: line }
+        Trail(level, isLive, w, green)
+    }
+
+    //  Row of buttons: `start` far left, `end` far right.
+    component Deck(w: number = THEME_INNER_WIDTH) {
+        size: w, CTL_HEIGHT
+        row { at: 0, 0; gap: GAP; children start }
+        row { at: w, 0; anchor: right top; gap: GAP; children end }
+    }
+
+    //  A color swatch, in its column, with its name and its `hex` code below. `on`: larger,
+    //  ringed, three small bars at the bottom; `isEnabled` false: greyed, no click. Emits pick(arg).
+    component Swatch(tone: color, isOn: bool, isEnabled: bool, pick: event, arg: number = 0, name: text = "", hex: text = "") {
+        prop pop = 0 ~gum
+        let centerX = SWATCH_STEP / 2
+        size: SWATCH_STEP, SWATCH_COL_HEIGHT
+        Pop(pop, centerX, SWATCH_ON) {
+            ellipse { at: centerX, SWATCH_ON; radius: SWATCH_ON; color: ink; show: isOn }
+            ellipse { at: centerX, SWATCH_ON; radius: SWATCH_ON - SWATCH_RING; color: background; show: isOn }
+            ellipse { at: centerX, SWATCH_ON; radius: if(isOn, SWATCH_ON - 2 * SWATCH_RING, SWATCH_RADIUS); color: if(isEnabled, tone, offInk) }
+        }
+        Small(name, x: centerX, y: SWATCH_NAME_Y, ax: ALPHA_MID, tone: ink)
+        Small(hex, x: centerX, y: SWATCH_NAME_Y + SWATCH_TXT_HEIGHT, ax: ALPHA_MID)
+        repeat i in 0..SWATCH_BARS {
+            box { from: centerX - (SWATCH_BARS * SWATCH_BAR_WIDTH + (SWATCH_BARS - 1) * SPACE_XXS) / 2 + i * (SWATCH_BAR_WIDTH + SPACE_XXS), SWATCH_COL_HEIGHT - SWATCH_BAR_HEIGHT; size: SWATCH_BAR_WIDTH, SWATCH_BAR_HEIGHT; corner: RADIUS_CHIP; color: ink; show: isOn }
+        }
+        zone box hit { from: centerX - SWATCH_ON, 0; size: 2 * SWATCH_ON, 2 * SWATCH_ON; corner: SWATCH_ON; cursor: if(isEnabled, pointer, default); active: isEnabled }
+        on enter hit { impulse pop POP_KICK }
+        on press hit { emit pick(arg) }
+    }
+
+    //  The four swatches, linked by dots.
+    component SwatchBar() {
+        size: SWATCH_COUNT * SWATCH_STEP, SWATCH_COL_HEIGHT
+        repeat i in 0..SWATCH_DOTS {
+            box { from: SWATCH_STEP / 2 + i * 2 * SWATCH_DOT, SWATCH_ON; size: SWATCH_DOT, 1; color: line }
+        }
+        row { at: 0, 0; gap: 0; children }
+    }
+
+    //  Tab: icon and label centered, underlined if active; on hover, its background makes a bubble. Emits press.
+    component Tab(icon: text, label: text, isOn: bool, press: event, w: number = TAB_WIDTH) {
+        prop pop = 0 ~gum
+        size: w, TAB_HEIGHT
+        Pop(pop, w / 2, TAB_HEIGHT / 2) {
+            box { from: 0, 0; size: w, TAB_HEIGHT; corner: RADIUS_CTL; color: card2; opacity: hit.hover * ALPHA_GHOST }
+        }
+        IconLabel(icon, label, isOn, w / 2, TAB_HEIGHT / 2)
+        box { from: 0, TAB_HEIGHT - TAB_LINE; size: w, TAB_LINE; color: ink; show: isOn }
+        zone box hit { from: 0, 0; size: w, TAB_HEIGHT; corner: RADIUS_CTL; cursor: pointer }
+        on enter hit { impulse pop POP_KICK }
+        on press hit { emit press }
+    }
+
+    //  Slot of the grid (`w`, `h`: its cell): the rounded thumbnail, edged in green if `on`; on hover its background
+    //  makes a bubble and its resolution `res` is shown on top. Emits pick(arg).
+    //  `load` (0 to 1, -1: nothing): import running; veil, green edge, running dots and centered pill which
+    //  then carries `res` ("N % · x / y Mo" or "… Ko", written by the logic); done (-1), the preview tiles take over.
+    let THUMB_VEIL = 55%        // opacity of the veil during the import
+    let THUMB_PILL_PAD = 0.9    // pill: share of the width of the slot
+    let THUMB_PILL_HEIGHT = 18       // height of the pill
+    let THUMB_BORN = 0.8             // size of an arriving image, before it grows
+    //  `isArriving`: the grid is arriving; the slot is then empty until `isShown`, and its image grows in (bubble).
+    //  `arg` is also its rank in the grid: in the first and last columns the overshoot goes toward the inside, so
+    //  the edge cuts nothing.
+    component Thumb(src: image, pick: event, w: number, h: number, arg: number = 0, isOn: bool = false, res: text = "", load: number = -1,
+                    isShown: bool = true, isArriving: bool = false) {
+        prop pop = 0 ~gum
+        // pleamar-lint: allow bounce-return -- only grows in; it is put back at once, never animated down
+        prop born = 0 ~gum
+        follow born = if(isShown, 1, 0)
+        on change isShown while not isShown { born: 0 ~0ms }
+        let isThere = isShown or not isArriving
+        let bornScale = if(isArriving, THUMB_BORN + (1 - THUMB_BORN) * born, 1)
+        let column = mod(arg, THEME_COLUMNS)
+        let inward = if(column == 0, 1, if(column == THEME_COLUMNS - 1, -1, 0))
+        size: w, h
+        group { show: isThere
+            group { move: inward * max(0, bornScale - 1) * w / 2, 0; pivot: w / 2, h / 2; scale: bornScale, bornScale
+                Arrival(isShown, isFaded: isArriving) {
+                    Pop(pop, w / 2, h / 2) {
+                        box { from: 0, 0; size: w, h; corner: RADIUS_CARD; color: green; show: isOn }
+                        group {
+                            clip box { from: if(isOn, THUMB_RING, 0), if(isOn, THUMB_RING, 0); size: if(isOn, w - 2 * THUMB_RING, w), if(isOn, h - 2 * THUMB_RING, h); corner: RADIUS_CARD }
+                            image src { at: 0, 0; size: w, h; fit: cover }
+                        }
+                    }
+                }
+            }
+        }
+        group {
+            show: load >= 0
+            box { from: 0, 0; size: w, h; corner: RADIUS_CARD; color: background; opacity: THUMB_VEIL }
+            box { from: 0, 0; size: w, h; corner: RADIUS_CARD; stroke: THUMB_RING; color: green }
+            box { from: w * (1 - THUMB_PILL_PAD) / 2, (h - THUMB_PILL_HEIGHT) / 2; size: w * THUMB_PILL_PAD, THUMB_PILL_HEIGHT; corner: THUMB_PILL_HEIGHT / 2; color: green }
+            Small(res, tone: background, x: w / 2, y: h / 2, ax: 0.5, ay: 0.5)
+            Flow(SPACE_SMALL, h - SPACE_SMALL, w - SPACE_SMALL, h - SPACE_SMALL, load >= 0, green)
+        }
+        Small(res, tone: ink, x: w - SPACE_SMALL, y: h - SPACE_SMALL, ax: ALPHA_END, ay: ALPHA_END, fade: hit.hover and load < 0)
+        zone box hit { from: 0, 0; size: w, h; corner: RADIUS_CARD; cursor: pointer; active: isThere }
+        on enter hit { impulse pop POP_KICK }
+        on press hit { emit pick(arg) }
+    }
+
+    let THEME_COLUMNS = 8        // grid of the images…
+    let THEME_ROWS = 3           // …and its rows (THEME_COLUMNS × THEME_ROWS = ThemeLibrary.PER_PAGE)
+
+    let WAIT_COVERED = 0.75      // ~150 ms on `settle`: the image then covers its card
+    //  The card of rank `rank`: it stays ~150 ms after its image is `shown`, until the image covers it.
+    component WaitSlot(w: number, h: number, tone: color, mark: color, rank: number, shown: number) {
+        prop gone = 1 ~settle
+        follow gone = if(rank < shown, 1, 0)
+        group { show: rank >= shown or gone < WAIT_COVERED
+            WaitThumb(w, h, tone, mark)
+        }
+    }
+    //  One card per cell, in reading order.
+    component WaitTiles(w: number, h: number, tone: color, mark: color, shown: number) {
+        repeat row in 0..THEME_ROWS {
+            repeat column in 0..THEME_COLUMNS {
+                group { move: column * (w + CELL_GAP), row * (h + CELL_GAP)
+                    WaitSlot(w, h, tone, mark, row * THEME_COLUMNS + column, shown)
+                }
+            }
+        }
+    }
+    //  Waiting grid: one grey thumbnail per slot (`w`, `h`: a cell), where the image will be, and a soft light
+    //  running over all of them; during `isOn`, the first `shown` have their image.
+    component ThumbSkeletons(isOn: bool, w: number, h: number, shown: number) {
+        group { show: isOn
+            WaitTiles(w, h, WAIT_TONE, WAIT_LIT_TONE, shown)
+            WaitLight(GRID_WIDTH, THEME_ROWS * (h + CELL_GAP), WAIT_LIGHT, isOn) {
+                leading { WaitTiles(w, h, WAIT_LIT_TONE, WAIT_LIT_SIGN, shown) }
+                trailing { WaitTiles(w, h, WAIT_LIT_TONE, WAIT_LIT_SIGN, shown) }
+            }
+        }
+    }
+
+    let FRAME_TITLE_WIDTH = 150
+    let FRAME_TITLE_HEIGHT = 16
+    let FRAME_NAME_WIDTH = 60     // fake name of a swatch
+    //  The grey shapes of PageFrame: flat blocks in `base`, the other shapes in `tone` with their lines in `mark`.
+    component FrameShapes(previewX: number, previewW: number, toggleY: number, deckY: number, tabsY: number, toolbarY: number,
+                        cellW: number, cellH: number, base: color, tone: color, mark: color) {
+        let swatchX = (THEME_INNER_WIDTH - SWATCH_COUNT * SWATCH_STEP) / 2 + SWATCH_STEP / 2
+        let swatchY = deckY - GAP - SWATCH_COL_HEIGHT
+        box { from: previewX, PAGE_HEAD_HEIGHT; size: previewW, deckY - GAP - PAGE_HEAD_HEIGHT; color: base }
+        box { from: 0, (PAGE_HEAD_HEIGHT - FRAME_TITLE_HEIGHT) / 2; size: FRAME_TITLE_WIDTH, FRAME_TITLE_HEIGHT; corner: RADIUS_CHIP; color: base }
+        WaitMiniMenu(previewX + (previewW - MINI_WIDTH) / 2, MINI_Y - PAGE_Y, tone, mark)
+        WaitControl((THEME_INNER_WIDTH - 2 * SEG_WIDTH) / 2, toggleY, 2 * SEG_WIDTH, tone)
+        repeat s in 0..SWATCH_COUNT {
+            ellipse { at: swatchX + s * SWATCH_STEP, swatchY + SWATCH_ON; radius: SWATCH_RADIUS; color: tone }
+            WaitText(swatchX + s * SWATCH_STEP - FRAME_NAME_WIDTH / 2, swatchY + SWATCH_NAME_Y + SWATCH_TXT_HEIGHT / 2, FRAME_NAME_WIDTH, tone)
+        }
+        WaitControl(0, deckY, BUTTON_WIDTH, base)
+        WaitControl(THEME_INNER_WIDTH - BUTTON_WIDTH, deckY, BUTTON_WIDTH, base)
+        repeat tab in 0..2 {
+            WaitControl((THEME_INNER_WIDTH - 2 * TAB_WIDTH) / 2 + tab * TAB_WIDTH + SPACE_SMALL, tabsY, TAB_WIDTH - 2 * SPACE_SMALL, base, h: TAB_HEIGHT)
+        }
+        WaitControl((THEME_INNER_WIDTH - GRID_WIDTH) / 2, toolbarY, THEME_SEARCH_WIDTH, base)
+        group { move: (THEME_INNER_WIDTH - GRID_WIDTH) / 2, toolbarY + CTL_HEIGHT + GAP
+            WaitTiles(cellW, cellH, tone, mark, 0)
+        }
+    }
+    //  Frame of the whole page before its content is made: flat grey blocks at the places of the title, preview
+    //  and its mini menu, Dark/Light toggle, color swatches and their names, Cancel and Apply, tabs, search field
+    //  and images of the grid (cells of `cellW` × `cellH`). Its light passes while `isSeen`. Origin: the page.
+    component PageFrame(isBuilt: bool, isSeen: bool, previewX: number, previewW: number, toggleY: number, deckY: number, tabsY: number, toolbarY: number,
+                        cellW: number, cellH: number) {
+        prop fade = 1 ~quick
+        follow fade = if(isBuilt, 0, 1)
+        let all = toolbarY + CTL_HEIGHT + GAP + THEME_ROWS * (cellH + CELL_GAP)
+        size: THEME_INNER_WIDTH, toolbarY + CTL_HEIGHT
+        group { show: fade > ALPHA_EPS; opacity: fade
+            FrameShapes(previewX, previewW, toggleY, deckY, tabsY, toolbarY, cellW, cellH, card2, WAIT_TONE, WAIT_LIT_TONE)
+            WaitLight(THEME_INNER_WIDTH, all, WAIT_LIGHT, isSeen and not isBuilt) {
+                leading { FrameShapes(previewX, previewW, toggleY, deckY, tabsY, toolbarY, cellW, cellH, WAIT_TONE, WAIT_LIT_TONE, WAIT_LIT_SIGN) }
+                trailing { FrameShapes(previewX, previewW, toggleY, deckY, tabsY, toolbarY, cellW, cellH, WAIT_TONE, WAIT_LIT_TONE, WAIT_LIT_SIGN) }
+            }
+        }
+    }
+
+    //  Frame of the search field, magnifier on the left; the page places its `input` there (the scene state does not enter here).
+    component SearchBox() {
+        size: THEME_SEARCH_WIDTH, CTL_HEIGHT
+        Field(THEME_SEARCH_WIDTH, CTL_HEIGHT)
+        Glyph(Icons.magnify, sz: ICON_SMALL, x: THEME_FIELD_PAD, y: CTL_HEIGHT / 2, ay: ALPHA_MID)
+        children
+    }
+}

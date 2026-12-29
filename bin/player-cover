@@ -1,0 +1,47 @@
+#!/bin/sh
+# Cover of a player given as a web address (limusic, Monophony, Spotify…): the engine only reads files.
+# Usage (src/Controller/Player.luau):
+#   player-cover get <https://…>   downloads into a temporary folder (wiped at shutdown), writes its path
+#   player-cover clear             removes the cover (next track, music stopped)
+# One cover at a time, rewritten under the same name (the logic adds "?N" so the engine rereads it).
+# Exit codes: 0; 1 download failed (or no XDG_RUNTIME_DIR); 2 usage or address refused (https only,
+# no space).
+set -u
+LC_ALL=C; export LC_ALL
+# Folder of the user, in RAM; never /tmp (predictable, shared path).
+[ -n "${XDG_RUNTIME_DIR:-}" ] || { echo "player-cover : XDG_RUNTIME_DIR absent" >&2; exit 1; }
+dir=$XDG_RUNTIME_DIR/pleamar-menu/cover
+file=$dir/cover
+MAX_BYTES=8000000   # a cover weighs a few hundred KB; above, refused
+MAX_S=10
+RATE=800K           # capped rate: with no announced size, at most MAX_S × RATE (8 MB) written
+
+case ${1:-} in
+    clear)
+        rm -f "$file" "$dir"/cover.part.*
+        exit 0 ;;
+    get)
+        url=${2:-}
+        case $url in
+            https://*) ;;
+            *) echo "player-cover : adresse refusée (https seulement)" >&2; exit 2 ;;
+        esac
+        case $url in
+            *[[:space:]]*) echo "player-cover : adresse refusée (espace)" >&2; exit 2 ;;
+        esac
+        mkdir -p "$dir" && chmod 700 "$dir" || exit 1
+        # Written aside (one file per call: two downloads do not mix) then renamed: the engine never reads a
+        # half-written image. -g: [] and {} in the address are not patterns.
+        part=$(mktemp "$dir/cover.part.XXXXXX") || exit 1
+        trap 'rm -f "$part"' EXIT
+        if ! curl -fsSLg --proto =https --proto-redir =https --max-time "$MAX_S" --max-filesize "$MAX_BYTES" \
+                --limit-rate "$RATE" -o "$part" -- "$url"; then
+            echo "player-cover : téléchargement raté" >&2
+            exit 1
+        fi
+        mv -f "$part" "$file" || exit 1
+        printf '%s\n' "$file" ;;
+    *)
+        echo "usage : player-cover get <https://…> | clear" >&2
+        exit 2 ;;
+esac

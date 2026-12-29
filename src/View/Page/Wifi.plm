@@ -1,0 +1,46 @@
+part PageWifi {
+    // Wifi page: connection chain, saved networks and networks nearby.
+    page wifi "Wifi" {
+        let isWifiSeen = open and view == wifi
+        column pg_wifi { at: PAGE_X, PAGE_Y
+            Page("WIFI NETWORK", navigateBack) {
+                actions { Toggle(isWifiOn, flipWifi, isWaiting: isWifiWaiting, isSeen: isWifiSeen, waitCount: 1) }
+                //  Wifi off: only the header and its switch remain.
+                column { show: isWifiOn or isWifiWaiting; gap: GAP
+                    // pleamar-lint: allow repeated-sequence -- a page lists its sections in the order it wants; the content of each one is its own
+                    Section("Saved")
+                    //  Stable slots: each card at `top[LINK_SAVED_WIFI]` (menu.plm), the one moving up
+                    //  passes above (`z`). Without an option (`hasOpt`), the 4th event is never emitted.
+                    Pile(PAGE_WIDTH, max(listHeight[LINK_SAVED_WIFI] - LINK_GAP, 0)) {
+                        WaitList(WAIT_TALL, WAIT_CARDS, LINK_HEIGHT + LINK_TOOLS_HEIGHT, isWifiWaiting, isWifiSeen, lowKind: WAIT_CARD, lowH: LINK_HEIGHT)
+                        for l in wifiSaved { LinkCard(l, wifiAct, wifiForget, wifiAct, wifiInfo, wifiOpen, top: top[LINK_SAVED_WIFI][l.index]) { z: l.isUp } }
+                    }
+                    ScanSection("Nearby", wifiScan, isWifiScanning, "SEARCHING…", isEnabled: isWifiOn and not isWifiScanning)
+                    //  The rows (placed like the cards), and the only password field, placed
+                    //  on the one that unfolds (`isAsking`): `ask_y[LINK_NEAR_WIFI]`, the top of that row.
+                    Pile(PAGE_WIDTH, max(listHeight[LINK_NEAR_WIFI] - NEAR_GAP, 0)) {
+                        show: listHeight[LINK_NEAR_WIFI] > 0
+                        for l in wifiNear { NearRow(l, wifiJoin, passwordSend, passwordCancel, top: top[LINK_NEAR_WIFI][l.index]) { z: l.isUp } }
+                        //  Clipped by the same unfolding as the row (Unfold `isBare`): never outside the card.
+                        group { move: 0, askTopSmooth.0
+                        Unfold(isPasswordOpen, PAGE_WIDTH, NEAR_HEIGHT, PASS_HEIGHT, card, green, corner: RADIUS_CARD, isBare: true, key: ask_place[LINK_NEAR_WIFI]) { group { show: isPasswordOpen
+                            clip box { from: FIELD_X - FIELD_PAD, FIELD_Y - CTL_HEIGHT / 2; size: FIELD_WIDTH, CTL_HEIGHT; corner: RADIUS_CTL }
+                            input password { at: FIELD_X, FIELD_Y - FIELD_TEXT_HEIGHT / 2;   // `at`: top left corner
+                                       width: FIELD_WIDTH - 2 * FIELD_PAD; size: FONT_SIZE_INPUT; color: ink; family: Theme.font; secret: true
+                                       placeholder: "Password"; selection: ring; label: "Password" }
+                        } }
+                        }
+                    }
+                    Hint(if(isWifiScanning, "Searching…", "No other network")) { show: listHeight[LINK_NEAR_WIFI] == 0 and not isWifiWaiting }
+                    Section("Connection")
+                    Chain(Icons.laptop, "This PC", net.ip, 1,
+                          Icons.router, net.box, net.gateway, if(net.isUp, 1, 0),
+                          Icons.globe, "Internet", net.dns, if(net.isUp, 1, 0),
+                          RADIO, net.isUp and isWifiSeen, net.radio, net.sec,
+                          WIRE, net.isUp and isWifiSeen, net.vpn, net.isVpnOn,
+                          net.note, net.infoComputer, net.infoBox, net.infoNet, net.infoRadio, net.infoWire)
+                }
+            }
+        }
+    }
+}

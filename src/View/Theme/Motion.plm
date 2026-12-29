@@ -1,0 +1,878 @@
+// Animation: the springs named by use and the reusable effects.
+// No other file picks a custom spring (~calm…) or an inline spring.
+
+library Motion {
+    shader workspace_wave = file "../../../assets/shaders/workspace-wave.wgsl"
+    spring glide = 150, 23      // panel, layouts: settled, no bounce
+    spring pop   = 170, 19      // small elements that light up (active workspace)
+    spring snap  = 420, 40      // brief appearances (toast)
+    spring gum   = 230, 11      // "bubble gum": the pill that stretches, overshoots and comes back
+    spring jelly = 200, 15      // heavier "bubble gum": a panel that flows and bounces
+    spring stretch = 60, 16     // drop: leaves fast then slows against the tension, without bounce…
+    spring release = 380, 24    // …and, released at the break, resumes its speed toward its place
+    spring stretchBrisk = 198, 29   // the same two, ~0.55 times shorter (ω ÷ 0.55, same damping):
+    spring releaseBrisk = 1256, 44 // workspace drop (Goo with `wait`)
+    spring settle = 300, 35     // return: critically damped (35 ≥ 2√300), never overshoots
+    spring quick = 1200, 70     // flash disappearance: critically damped (70 ≥ 2√1200), ~100 ms
+    spring instant = 4000, 130  // follows its target without visible delay (critically damped: 130 ≥ 2√4000)
+    spring ease = 3700, 122     // "ease-in-out": two in a row leave and arrive smoothly, ~150 ms, without overshoot (122 ≥ 2√3700)
+    spring charge = 70, 17      // hold: fills in ~600 ms without overshoot (17 ≥ 2√70), cf. `on hold … for 600ms` of ActIcon (Base)
+    spring linger = 1, 2        // trail: very slow critical damping (2 ≥ 2√1), ~3 s to turn off (the sound that stops)
+    spring fade = 8, 6          // turning off: critically damped (6 ≥ 2√8), leaves at once, ~2.4 s (waves in silence)
+
+    let PRESS_HOVER = 0.04      // Press: swell on hover…
+    let PRESS_DOWN = 0.08       // …and squash on press
+    let POP_KICK = 1.8          // Pop: hover push on `gum` (peak ≈ +8 %, then back to 1 bouncing)
+    let POP_ROW_KICK = POP_KICK / 2   // …for a wide row: half
+    let POP_STATE_KICK = POP_KICK * 2 // …for a state change (battery color): twice as much (peak ≈ +16 %)
+    let LIFT_GROW = 0.04        // Vanish, lifted: swell of the lifted element…
+    let LIFT_SHADOW_Y = 10      // …offset, blur and opacity of its shadow…
+    let LIFT_SHADOW_BLUR = 26
+    let LIFT_SHADE = 50%
+    let LAND_WIDE = 0.05        // …then at landing: it widens…
+    let LAND_FLAT = 0.09        // …and flattens
+    let ROW_HOVER = 0.02        // swell of a slider on hover (Slider)
+    let EQUALIZER_EPS = 0.01           // Throb: level under which the clock stops (the scene goes back to sleep)
+    let EQUALIZER_FREQUENCY_1 = 9               // …its two beats (rad/s), shifted by rank
+    let EQUALIZER_FREQUENCY_STEP_1 = 1.3
+    let EQUALIZER_PHASE_1 = 1.3
+    let EQUALIZER_FREQUENCY_2 = 14
+    let EQUALIZER_FREQUENCY_STEP_2 = 0.9
+    let EQUALIZER_PHASE_2 = 2.7
+    let EQUALIZER_MIX = 0.25           // …weight of each beat around half the stretch
+    let WAVE_EPS = 0.01         // WaveDot: morph under which the wave is no longer drawn (the scene goes back to sleep)
+    let WAVE_AMP = 10           // …maximum offset of the wave from its axis, in px
+    let TILE_COUNT = 10             // Tiles: bands of the theme preview (like video)
+    let TILE_GLINT = rgb(1, 1, 1)   // …glint of the arriving band
+    let TILE_SEAM = rgb(0, 0, 0)    // …seams between bands
+
+    //  RULE "return without bounce" (pleamar-lint): the bounce is allowed only when opening,
+    //  when growing. What closes, folds or shrinks goes on `settle`: never below
+    //  its target, never back above (otherwise erased content reappears, a folded shape
+    //  overflows). A followed value (`follow progress = target`) on a bouncy spring has
+    //  its double `progressBack` on settle, and is read by:
+    //      if(target >= progressBack, progress, max(target, min(progress, progressBack)))
+    //  A rule that sets toward 0 (`progress: 0`) takes `~settle` (or `~0ms`). An opacity never
+    //  follows a bouncy spring (it would blink at each oscillation): it reads `progressBack`,
+    //  the bounce only plays on place and size. Bounce wanted
+    //  outside a closing (hover, landing): `bounce-return` exception of pleamar-lint.
+
+    //  Fade + slide driven by a boolean. `dx`, `dy`: offset at rest (the element
+    //  comes out of that point: a fan opening from its button).
+    component Reveal(isShown: bool, dy: number = 0, feel: spring = glide, dx: number = 0) {
+        prop progress = 0 ~feel
+        follow progress = if(isShown, 1, 0)
+        prop progressBack = 0 ~settle
+        follow progressBack = if(isShown, 1, 0)
+        let progressShown = if(isShown, progress, max(0, min(progress, progressBack)))
+        group {
+            opacity: progressBack
+            move: dx * (1 - progressShown), dy * (1 - progressShown)
+            show: progressShown > 0.01
+            children
+        }
+    }
+
+    //  Cuts its children to the box `w × h` at (`x`, `y`) whose bottom bulges: `bellyWidth, bellyHeight` are the
+    //  radii of its two lower corners (the pill itself: Drip.plm, DripPill).
+    component BellyClip(x: number, y: number, w: number, h: number, bellyWidth: number, bellyHeight: number) {
+        let right = x + w
+        let bottom = y + h
+        group {
+            clip path { move x, y
+                        line x, bottom - bellyHeight
+                        curve x + bellyWidth, bottom via x, bottom
+                        line right - bellyWidth, bottom
+                        curve right, bottom - bellyHeight via right, bottom
+                        line right, y
+                        close }
+            children
+        }
+    }
+
+    //  Bubble bloom: the content swells from `cx, cy` (small, transparent), overshoots
+    //  and comes back on `feel`. `from`: starting scale. It fades on settle.
+    component Bloom(isShown: bool, cx: number, cy: number, from: number = 0.9, feel: spring = gum, cut: number = 0) {
+        prop progress = 0 ~feel
+        follow progress = if(isShown, 1, 0)
+        prop progressBack = 0 ~settle
+        follow progressBack = if(isShown, 1, 0)
+        let progressShown = if(isShown, progress, max(0, min(progress, progressBack)))
+        group {
+            opacity: if(isShown or cut == 0, progressBack, smooth(cut, 1, progressBack))    // `cut`: on leaving, transparent as soon as progressBack = cut
+            pivot: cx, cy
+            scale: from + (1 - from) * progressShown, from + (1 - from) * progressShown
+            show: progressShown > 0.01
+            children
+        }
+    }
+
+    //  Arrival: the content fades in once `isThere`, and is gone at once when it no longer is.
+    //  `isFaded` false: always opaque.
+    component Arrival(isThere: bool, isFaded: bool = true) {
+        prop fade = 0 ~quick
+        follow fade = if(isThere, 1, 0)
+        on change isThere while not isThere { fade: 0 ~0ms }
+        group { opacity: if(isFaded, fade, 1)
+            children
+        }
+    }
+
+    let SQUASH_GAIN = 0.07         // Squash: share of the speed turned into deformation
+    let SQUASH_WIDEN = 0.6         // share of a deformation given to the width, against the height (Squash, DripPill)
+    //  "Bubble gum": squashes/stretches its content according to the speed `speed` of a
+    //  spring (pass `vel(t)`): wider and flatter when accelerating, taller at the
+    //  bounce. `cx, cy`: the point that does not move.
+    component Squash(speed: number, cx: number, cy: number, k: number = SQUASH_GAIN) {
+        let squashAmount = clamp(speed * k, -0.3, 0.45)
+        group {
+            pivot: cx, cy
+            scale: 1 + squashAmount * SQUASH_WIDEN, 1 - squashAmount
+            children
+        }
+    }
+
+    //  Sticky drop that changes place (rank `p`, counted from `x0, y0`):
+    //  1. it leaves its slot, held by a force: it advances only by
+    //     `reach` px, slowly, and a thinner and thinner neck links it to the old point;
+    //  2. at the break (after 420 ms, almost stopped), the neck snaps: the drop rushes to the new
+    //     slot and squashes there on arrival; the rest falls back into the old point.
+    //  `unit`: px per unit of `p` (p in ranks, unit = the step); the step may change
+    //  without restarting the effect, only a change of `p` restarts it. `isVertical`: along
+    //  y rather than x. `rim_w`, `rim`: an edge (readable on a dark background).
+    //  `wall` > 0: `x0, y0` is on the flat edge (of this width) of a shape of the same
+    //  color, a membrane; the drop leaves from inside and pushes toward increasing `p`:
+    //  the edge bulges around it, stretches, then gives way: it folds back and the drop passes.
+    //  Only what sticks out of the edge is drawn.
+    //  `isHeld`: it never breaks, and it always ends at its place, even if a change of `p` is lost.
+    //  `p` goes from 0 (in) to 1 (hanging, at `unit` px); it
+    //  goes down in bubble gum (bounce, the pocket stretches and comes back) and goes up without bounce. The
+    //  content of the copy (`children`) is centered on the drop and follows it. `isBrisk`: it goes up at once (`instant`); otherwise
+    //  on `settle`.
+    //  With `wait` (workspace drop): break after 230 ms instead of 420, rest absorbed after 360 ms
+    //  instead of 650 (both read on the departure clock, not on `after` steps); the caller gives
+    //  `tug`/`fall` springs shortened accordingly.
+    //  With `isHeld`, nothing is drawn while it is in (no leftover under the edge).
+    //  This is THE "hold, break, resume" mechanism: every effect that needs it
+    //  uses it (pleamar-lint refuses ~stretch / ~release outside Goo).
+    component Goo(p: number, x0: number, y0: number, r: number, tint: color, rim: color, reach: number = 18,
+                  unit: number = 1, isVertical: bool = false, rim_w: number = 0, wall: number = 0,
+                  wait: number = 0, isHeld: bool = false, isBrisk: bool = false,
+                  tug: spring = stretch, fall: spring = release) {
+        prop dropPosition = 0 ~release                 // the drop
+        prop anchorPosition = 0 ~release                 // the old point, from which it tears off
+        prop keep = 0 ~snap                  // 1 while it holds, 0 after the break
+        //  The break and the absorption of the rest follow the clock `run`, never `after` steps: a pending
+        //  `after` is lost when the scene reloads, and it runs one frame ahead of `run`, so one slow frame
+        //  at the break left the drop stuck to the pill.
+        //  `wait` (s) > 0: delayed departure, the wait restarted at each change of `p` (changes
+        //  in a burst animate only the last destination).
+        let HELD_SECONDS = 0.42                    // s after departure: break
+        let BACK_SECONDS = 0.65                    // s after departure: rest absorbed
+        let HELD_WAIT_SECONDS = 0.23               // with `wait`: break…
+        let BACK_WAIT_SECONDS = 0.36               // …and rest absorbed
+        let heldSeconds = if(wait > 0, HELD_WAIT_SECONDS, HELD_SECONDS)
+        let backSeconds = if(wait > 0, BACK_WAIT_SECONDS, BACK_SECONDS)
+        let LATE_SECONDS = 0.05                    // margin of STUCK_SECONDS under the end of `run`
+        prop since = 1                       // seconds since the last change of `p` (stopped beyond; 1: no departure at load)
+        spin since by if(since < 1, 1, 0)
+        prop run = 0                         // seconds since the last departure (stopped beyond)
+        spin run by if(run < 1, 1, 0)
+        prop goal = 0                        // destination, fixed at departure
+        let pulled = keep > 0.97              // held by its starting dot (`anchorPosition`)
+        let flying = not pulled and abs(dropPosition - goal) > 0.1    // torn off, still in flight
+        let base = if(pulled and wait > 0, anchorPosition, dropPosition)          // where it is pulled from: held, always its dot
+        let stretchTo = base + clamp(p - base, -reach / unit, reach / unit)
+        let departed = since > wait
+        on change p { since: 0 ~0ms }
+        on change p while isHeld and p > dropPosition { dropPosition: p ~gum }
+        on change p while isHeld and p <= dropPosition and not isBrisk { dropPosition: p ~settle }
+        on change p while isHeld and p <= dropPosition and isBrisk { dropPosition: p ~instant }
+        //  `isHeld`: a change of `p` that falls while the engine reads the scene again (a page made as the menu
+        //  opens), or before the load, fires no rule. The clock below reads the state, not the change: as long as
+        //  the drop is on the wrong side, it is sent again to its place.
+        let HIDDEN = 0.02                        // `isHeld`: in below this, nothing is drawn
+        let ASTRAY_SECONDS = 0.1                 // s between two reminders
+        let isAstray = isHeld and if(p > 0.5, dropPosition <= HIDDEN, dropPosition > HIDDEN)
+        prop astrayProgress = 0                  // seconds spent on the wrong side (stopped otherwise)
+        spin astrayProgress by if(isAstray, 1, 0)
+        let reminder = floor(astrayProgress / ASTRAY_SECONDS)
+        on change reminder while isAstray and p > 0.5 { dropPosition: p ~gum }
+        on change reminder while isAstray and p <= 0.5 and not isBrisk { dropPosition: p ~settle }
+        on change reminder while isAstray and p <= 0.5 and isBrisk { dropPosition: p ~instant }
+        //  The departure (same movement with or without `wait`); only `heldSeconds` and `backSeconds` change.
+        event launch
+        on launch {
+            run: 0 ~0ms
+            goal: p ~0ms
+            anchorPosition: dropPosition ~0ms
+            keep: 1 ~0ms
+            dropPosition: stretchTo ~tug
+        }
+        on change p while wait <= 0 and not isHeld { emit launch }
+        let broken = run > heldSeconds
+        on change broken while broken and not isHeld { dropPosition: goal ~fall; keep: 0 }
+        let absorbed = run > backSeconds
+        on change absorbed while absorbed and not isHeld { anchorPosition: goal ~0ms }
+        //  With `wait`: held, a new workspace only changes the direction it pulls (same
+        //  dot, same break); in flight, it rushes to the new one; settled, it leaves again from where it is.
+        on change departed while departed and wait > 0 and pulled {
+            goal: p ~0ms
+            dropPosition: stretchTo ~tug
+        }
+        on change departed while departed and wait > 0 and flying {
+            goal: p ~0ms
+            dropPosition: p ~fall
+        }
+        //  Safety (`wait`): held or in flight for more than a second after its departure, the break was missed
+        //  (drop left between two dots): it rushes to its destination, the rest is absorbed.
+        let STUCK_SECONDS = 1 - LATE_SECONDS
+        let stuck = wait > 0 and not isHeld and (pulled or flying) and run > STUCK_SECONDS
+        on change stuck while stuck {
+            run: 0 ~0ms
+            keep: 0
+            dropPosition: goal ~fall
+        }
+        on change departed while departed and wait > 0 and not pulled and not flying {
+            emit launch
+        }
+        let kept = if(isHeld, 1, keep)                         // `isHeld`: the neck always holds
+        let distance = abs(dropPosition - anchorPosition) * unit
+        let tension = clamp(distance / reach, 0, 1)                      // tension: 0 at rest, 1 at the break
+        let held = kept > 0.97                              // the neck still holds
+        let neck = if(held, r * 0.6 * (1 - 0.6 * tension), 0)
+        let fly = clamp(abs(vel(dropPosition)) * unit * 0.0012, 0, 0.45)     // stretched by the speed in flight
+        let walled = wall > 0
+        //  Wall: while it holds, the drop flattens against the membrane (`squeeze`); at the
+        //  break (`keep` 1 → 0) it elongates while passing, then rounds off (`tear`: 0 → 1 → 0).
+        let tear = if(walled, 4 * kept * (1 - kept), 0)
+        let squeeze = if(walled, 0.12 * tension * kept, 0)
+        let pull = if(walled, 0, tension * kept)                 // without a wall: stretched by the neck
+        let scaleAlong = 1 + 0.4 * pull + fly + 0.35 * tear - squeeze    // along the path…
+        let scaleAcross = 1 - 0.18 * pull - fly * 0.4 - 0.15 * tear + squeeze   // …and across
+        let neckFirst = mix(anchorPosition, dropPosition, 0.33)
+        let neckSecond = mix(anchorPosition, dropPosition, 0.66)
+        //  Wall: the drop, one radius back (inside while it holds), pushes the
+        //  membrane; this one, attached at both edges, bulges as a round pocket of the
+        //  width of the drop (two Bezier curves whose top fits its bottom); at the break,
+        //  the pocket folds back at once and the drop catches up: it passes.
+        let wallHalf = wall / 2
+        //  Depth of the pocket; torn off, never more than the hold (`reach`): otherwise, on a long fall, the pocket
+        //  folding back follows the drop and makes a second drop stuck to the edge.
+        let tailLength = if(isHeld, abs(dropPosition - anchorPosition) * unit, min(abs(dropPosition - anchorPosition) * unit, reach)) * kept
+        let pocketHalfWidth = r * 1.3                                 // half width of the bottom of the pocket
+        let back = if(walled, r * kept, 0)               // setback of the drop behind the membrane
+        let bulb = r * (1 - 0.1 * pull)
+        let hxp = if(isVertical, x0, x0 + dropPosition * unit)
+        let hyp = if(isVertical, y0 + dropPosition * unit, y0)
+        //  With a wall, a true water drop: round in front, pointed toward the wall it
+        //  leaves (a triangle tangent to the circle, longer as it rushes: tip at `centerDistance` from the center, contacts at
+        //  r²/centerDistance back and ±r·√(1 − (r/centerDistance)²) across). Without a wall: reduced to the center.
+        let dcx = if(isVertical, x0, x0 + dropPosition * unit - back)
+        let dcy = if(isVertical, y0 + dropPosition * unit - back, y0)
+        let tipk = if(walled, clamp(abs(vel(dropPosition)) * unit * 0.004, 0, 1), 0)   // pointed while falling, round when settled
+        let centerDistance = r * scaleAlong * (1 + 1.2 * tipk)
+        let tangentBase = if(walled, r * r / centerDistance, 0)
+        let tangentSide = if(walled, r * sqrt(1 - r * r / (centerDistance * centerDistance)), 0)
+        let tangentTip = if(walled, centerDistance, 0)
+        //  Points of the pocket (without a wall: all on the drop): edges, top, controls.
+        let mouthStartX = if(walled, if(isVertical, x0 - wallHalf, x0 - 2), hxp)
+        let mouthStartY = if(walled, if(isVertical, y0 - 2, y0 - wallHalf), hyp)
+        let mouthEndX = if(walled, if(isVertical, x0 + wallHalf, x0 - 2), hxp)
+        let mouthEndY = if(walled, if(isVertical, y0 - 2, y0 + wallHalf), hyp)
+        let tpx = if(walled, if(isVertical, x0, x0 + tailLength), hxp)
+        let tpy = if(walled, if(isVertical, y0 + tailLength, y0), hyp)
+        let controlStartX = if(walled, if(isVertical, x0 - pocketHalfWidth, x0 + tailLength), hxp)
+        let controlStartY = if(walled, if(isVertical, y0 + tailLength, y0 - pocketHalfWidth), hyp)
+        let controlEndX = if(walled, if(isVertical, x0 + pocketHalfWidth, x0 + tailLength), hxp)
+        let controlEndY = if(walled, if(isVertical, y0 + tailLength, y0 + pocketHalfWidth), hyp)
+        let clipExtent = if(walled, 1, 5000)             // without a wall: nothing is clipped
+        group {
+        show: not isHeld or dropPosition > HIDDEN
+        clip path { move if(isVertical, x0 - 5000, x0 - clipExtent), if(isVertical, y0 - clipExtent, y0 - 5000)
+                    line x0 + 5000, if(isVertical, y0 - clipExtent, y0 - 5000); line x0 + 5000, y0 + 5000
+                    line if(isVertical, x0 - 5000, x0 - clipExtent), y0 + 5000; close }
+        body {
+            color: tint
+            border: rim_w, rim
+            //  The pocket (without a wall: reduced to a point inside the drop).
+            path { move mouthStartX, mouthStartY
+                   curve tpx, tpy via controlStartX, controlStartY
+                   curve mouthEndX, mouthEndY via controlEndX, controlEndY
+                   close }
+            ellipse { at: if(isVertical, x0, x0 + anchorPosition * unit), if(isVertical, y0 + anchorPosition * unit, y0)
+                      radius: if(walled, 0, max(r * kept * (1 - 0.35 * tension), 0)) }
+            ellipse { at: dcx, dcy; radius: bulb
+                      scale: if(isVertical, scaleAcross, scaleAlong), if(isVertical, scaleAlong, scaleAcross); blend: if(walled, r * 0.6, 5) }
+            path { move if(isVertical, dcx, dcx - tangentTip), if(isVertical, dcy - tangentTip, dcy)
+                   line if(isVertical, dcx - tangentSide, dcx - tangentBase), if(isVertical, dcy - tangentBase, dcy - tangentSide)
+                   line if(isVertical, dcx + tangentSide, dcx - tangentBase), if(isVertical, dcy - tangentBase, dcy + tangentSide)
+                   close; blend: if(walled, 2, 0) }
+            ellipse { at: if(isVertical, x0, x0 + neckFirst * unit), if(isVertical, y0 + neckFirst * unit, y0); radius: if(walled, 0, neck); blend: 5; show: held }
+            ellipse { at: if(isVertical, x0, x0 + neckSecond * unit), if(isVertical, y0 + neckSecond * unit, y0); radius: if(walled, 0, neck); blend: 5; show: held }
+            //  The wall, flush with the edge, placed last: a small fillet joins it to the
+            //  bulge without widening it (without a wall: a point inside the drop, no effect).
+            box { at: if(walled, if(isVertical, x0, x0 - r * 2), hxp), if(walled, if(isVertical, y0 - r * 2, y0), hyp)
+                  size: if(walled, if(isVertical, wall, r * 4), 0), if(walled, if(isVertical, r * 4, wall), 0); blend: if(walled, 4, 0) }
+        }
+        }
+        group { show: not isHeld or dropPosition > HIDDEN; children { move: dcx, dcy } }    // in: its content neither
+    }
+
+    //  Followed height, without content (`size: 0, height`): the place reads `.height` of a `column` around it.
+    //  It follows `h` on `feel` when growing, on settle when shrinking (no bounce).
+    component Tracked(h: number, feel: spring = gum) {
+        prop heightSpring = 0 ~feel
+        follow heightSpring = h
+        prop heightSpringBack = 0 ~settle
+        follow heightSpringBack = h
+        size: 0, if(h >= heightSpringBack, heightSpring, max(h, min(heightSpring, heightSpringBack)))
+    }
+
+    //  Birth of a card from a drop (a notification, a tooltip…):
+    //  1. `isShown` true: a drop leaves `x, y0` and goes down with `Goo` to the center of
+    //     the card. With `wall` (> 0), `y0` is the bottom edge of a shape of the same color (over
+    //     `wall` px): the drop pushes this edge from inside, it bulges then gives way;
+    //  2. it swells there into the card background `w × h`, centered on `x`, top at `y1` (gum spring).
+    //  The content and the death go into a `Vanish(…, isBorn: true)` placed at
+    //  `x - w / 2, y1` by the caller (`children` is not passed from one component to another).
+    //  `hasTrack`: the height of the background follows `h` (gum when growing, settle when shrinking: no bounce).
+    component Droplet(isShown: bool, x: number, y0: number, y1: number, w: number, h: number,
+                      tint: color, edge: color, r: number = 8, corner: number = 5,
+                      reach: number = 18, wall: number = 0, feel: spring = gum, hasTrack: bool = false) {
+        column dh_t { Tracked(h, feel) }
+        let trackedHeight = if(hasTrack, dh_t.height, h)
+        prop grow = 0 ~feel                   // drop → card
+        on change isShown while isShown {
+            grow: 0 ~0ms
+            grow: 1 after 600ms              // Goo: break at 420 ms, then the flight
+        }
+        let mid = y1 + trackedHeight / 2
+        //  The drop: 0 = attached to the pill, 1 = settled at the center of the card.
+        group {
+            show: isShown and grow < 0.5
+            Goo(if(isShown, 1, 0), x, y0, r, tint, edge, reach, unit: mid - y0, isVertical: true, rim_w: 1, wall: wall)
+        }
+        //  The whole card, swollen from the settled drop.
+        group {
+            show: isShown and grow > 0.001
+            body {
+                color: tint
+                shadow: 0, 8, 24, 40% * grow
+                border: 1, edge
+                box { at: x, mid; size: mix(r * 2, w, grow), mix(r * 2, trackedHeight, grow); corner: mix(r, corner, grow) }
+            }
+        }
+    }
+
+    //  Disappearance ("bubble gum"): what disappears swells like a bubble, then shrinks
+    //  toward its center. Block `w × h` (content at 0, 0); `isShown` false: it swells at constant
+    //  speed (420 ms, rounding off), then quickly shrinks toward its center, without bounce,
+    //  until it disappears (~100 ms), content included. Every removal (a notification, a forgotten wifi,
+    //  a device, a profile, a revealed row that folds) uses it.
+    //  Content: `children` and/or the `whole { … }` slot, both inside the scaled block.
+    //  The caller keeps the element `isShown` false for the time of the shrinking (Links.VANISH_MS,
+    //  520 ms) before removing it, otherwise it is not seen. Then the place closes (`size` → 0,
+    //  end at 900 ms, = `gone`): the neighbors move up once the element is gone.
+    //  `isBorn`: the content appears as in Droplet, once the card is swollen (600 ms);
+    //  on leaving, Vanish draws the background (`tint`, outline `rim`) that Droplet drops.
+    //
+    //  Element of a list (`for`): its whole life cycle, on the copy itself.
+    //  Roster publishes the list in the order of its slots: each element
+    //  keeps its copy, and the scene places it at `top` (computed from the shown order).
+    //  It gives `uid` (stable identity), `isFresh` (it has just arrived), `hasMoved` (it changed
+    //  rank among those that remain), `rank` (that shown rank) and `isUp` (it moves up).
+    //  - Arrival (`uid` changes, `isFresh`): it blooms as a bubble in its place, from its center.
+    //  - Swap (`rank` changes, `hasMoved`): it slides itself toward `top` (glide). The one that
+    //    moves up lifts off (enlarged, shadow; the caller puts it on top with `z: isUp`),
+    //    passes over the others then falls back squashing like a bubble (jelly).
+    //    The one moving down slides underneath and lands more softly.
+    //  - Height: `h` is followed on gum. A card that grows or shrinks
+    //    pushes its neighbors gently.
+    //  - Departure: without `shouldPop`, `isShown` false makes it swell then shrink (wanted removal).
+    //    With `shouldPop`, it deflates as a bubble and its place closes (suffered disappearance:
+    //    network out of range, moved to another list).
+    //  - With `shouldPop`, the content (background included) stays visible and deflates with the element.
+    //  - `hoist`, `hland`: the same lift and the same squash, driven by the caller (a screen card
+    //    that is picked up and put down): `hoist` (0 down, 1 in the air) a `shouldPop` spring, `hland` (0 at rest) a
+    //    `jelly` spring that it pushes to 1 then 0 on arrival; without them, nothing changes.
+    //  - `isMiddle`: the bloom and deflation happen around the center of the block (a card put in its place,
+    //    as on the screens plan), not around the bottom edge of a list row.
+    component Vanish(isShown: bool, w: number, h: number, tint: color,
+                     corner: number = 5, isBorn: bool = false, rim: color = edge,
+                     uid: number = 0, isFresh: bool = false, hasMoved: bool = false, shouldPop: bool = false, isMiddle: bool = false,
+                     top: number = 0, rank: number = 0, isUp: bool = false, hoist: number = 0, hland: number = 0,
+                     feel: spring = gum, slide: spring = glide) {
+        column hh_t { Tracked(h, feel) }     // followed height
+        let trackedHeight = hh_t.height
+        prop bloom = 1 ~feel                      // bloom: 0 → 1 (deflated: → 0)
+        prop alphaBack = 1 ~settle               // the same without bounce: the opacity
+        prop topFollowed = 0 ~slide                   // position in the list, followed
+        follow topFollowed = top
+        on change uid while isFresh {
+            topFollowed: top ~0ms                     // it is born in its place, without sliding
+            bloom: 0 ~0ms
+            bloom: 1 after 20ms
+            alphaBack: 0 ~0ms
+            alphaBack: 1 after 20ms
+        }
+        on change isShown while isShown and not isFresh { bloom: 1 ~0ms; alphaBack: 1 ~0ms }
+        on change isShown while not isShown and shouldPop { bloom: 0 ~settle; alphaBack: 0 }
+        prop lift = 0 ~pop                   // lifted: 1 in the air, 0 down  // pleamar-lint: allow bounce-return -- landing
+        prop land = 0 ~jelly                 // squash at landing (bounces around 0)  // pleamar-lint: allow bounce-return -- landing
+        let upAll = lift + hoist            // lifted by its own moves, or by the caller
+        let downAll = land + hland
+        let bloomScale = 0.55 + 0.45 * clamp(bloom, 0, 1.12)     // bloom
+        on change rank while hasMoved and not isFresh {
+            lift: if(isUp, 1, 0.25) ~pop
+            lift: 0 ~pop after 380ms
+            land: if(isUp, 1, 0.5) ~0ms after 440ms
+            land: 0 after 460ms
+        }
+        prop grow = 1 ~settle                 // carried content (`isBorn`): 0 → 1 after the drop
+        on change isShown while isShown and isBorn {
+            grow: 0 ~0ms
+            grow: 1 after 600ms              // = Droplet
+        }
+        let reveal = smooth(0.6, 1, grow)     // an opacity: without bounce
+        prop inflation = 0 ~settle                   // swell: 0 at rest, HOLD stretched
+        prop shrink = 1 ~settle                   // shrinking: 1 whole, 0 absorbed into its center
+        prop gone = 1 ~snap                  // 0: the disappearance is running
+        prop shut = 0 ~feel                   // 1: the place is closed
+        //  A pending `after` is never cancelled: back before the end of a departure, the element ignores
+        //  the stale steps (`k`, `shut` falling afterwards), and a new departure starts again from rest.
+        let factorOn = if(isShown, 1, shrink)
+        let shutOn = if(isShown, 0, clamp(shut, 0, 1))
+        size: w, trackedHeight * (1 - shutOn) * clamp(bloom, 0, 1.25)
+        on change isShown while isShown {
+            inflation: 0 ~0ms
+            shrink: 1 ~0ms
+            shut: 0 ~0ms
+        }
+        on change isShown while not isShown { shrink: 1 ~0ms; shut: 0 ~0ms }
+        on change isShown while not isShown and not shouldPop {
+            gone: 0 ~0ms
+            inflation: HOLD ~stretch                 // the element swells, held…
+            shrink: 0 ~quick after 420ms          // …then quickly shrinks toward its center, without bounce (~100 ms)
+            shut: 1 ~settle after 520ms      // the place closes, the element gone
+            gone: 1 ~0ms after 900ms
+        }
+        let HOLD = 0.05                                  // share of `inflation` under tension
+        //  Swell at constant speed up to 420 ms, without dead time: `stretch` starts
+        //  from standstill (x = 1 − (1 + ωt)·e^(−ωt)) and is only at ~84 % of HOLD at 420 ms;
+        //  normalized on RIP then passed through the inverse of this curve (fitted, ±14 ms),
+        //  `swell` equals t / 420 ms.
+        let RIP = 0.84
+        let ripProgress = clamp(inflation / (HOLD * RIP), 0, 1)
+        let swell = clamp(0.55 * sqrt(ripProgress) - 0.24 * ripProgress + 0.69 * ripProgress * ripProgress, 0, 1)
+        group {
+        show: bloom > 0.01
+        opacity: clamp(alphaBack * 2, 0, 1)
+        move: 0, topFollowed
+        pivot: w / 2, if(isMiddle, trackedHeight / 2, trackedHeight)
+        //  bloom · lifted · squashed at landing (widens, flattens, bounces)
+        scale: bloomScale * (1 + LIFT_GROW * upAll + LAND_WIDE * downAll), bloomScale * (1 + LIFT_GROW * upAll - LAND_FLAT * downAll)
+        body {
+            show: upAll > 0.01
+            color: tint
+            shadow: 0, LIFT_SHADOW_Y * upAll, LIFT_SHADOW_BLUR, LIFT_SHADE * upAll
+            box { from: 0, 0; size: w, trackedHeight; corner: corner }
+        }
+        group {
+        show: (isShown or gone < 0.5 or shouldPop) and factorOn > 0.01
+        pivot: w / 2, trackedHeight / 2
+        scale: (1 + 0.14 * swell) * factorOn, (1 + 0.4 * swell) * factorOn     // swollen while rounding off, then absorbed into its center
+        //  `isBorn`: the background is that of Droplet while `isShown`; on leaving, Vanish takes it back.
+        body {
+            show: isBorn and not isShown
+            color: tint
+            shadow: 0, 8, 24, 40%
+            border: 1, rim
+            box { from: 0, 0; size: w, trackedHeight; corner: corner }
+        }
+        group { opacity: reveal; children }
+        children whole
+        }
+        }
+    }
+
+    let PILE_BLEED = 6          // room under a clipped Pile for what overflows its last element a little
+    let PILE_OPEN = 100000      // reach of a Pile's clip on an open side: beyond any page
+    //  Pile: a list whose elements place themselves (Vanish `top`), so that
+    //  the one moving can pass over the others (`z:`, which `column` does not
+    //  sort). Its height `h` (the sum the page computes) is followed on gum: what is
+    //  below slides with it. `isClipped`: the content is cut PILE_BLEED under the height of the moment
+    //  (room for a hover bubble), so that new elements do not show over what is still sliding down;
+    //  the top and the sides stay open. Without it, no side is cut.
+    component Pile(w: number, h: number, feel: spring = gum, isClipped: bool = false) {
+        prop heightSpring = 0 ~feel
+        follow heightSpring = h
+        prop heightSpringBack = 0 ~settle
+        follow heightSpringBack = h
+        let tallNow = if(h >= heightSpringBack, heightSpring, max(h, min(heightSpring, heightSpringBack)))
+        size: w, tallNow
+        clip box { from: 0 - PILE_OPEN, 0 - PILE_OPEN; size: w + 2 * PILE_OPEN, PILE_OPEN + if(isClipped, tallNow + PILE_BLEED, PILE_OPEN) }
+        children
+    }
+
+    //  "Bubble gum" unfolding: an element that changes state transforms IN PLACE, it
+    //  does not leave its place to another. The background (`tint`, corners `corner`) goes from `h0` to
+    //  `h1` in height on the gum spring (overshoots and comes back, neighbors follow), the edge
+    //  `edge` lights up, and the content, drawn at its unfolded size, is revealed with it.
+    //  The content stays at the same place: what does not change does not move.
+    //  Every switch of an element to a richer shape (row → input, card →
+    //  detail, button → confirmation) uses it.
+    //  `isBare`: the same unfolding without background or edge, for a content that cannot be in
+    //  the element (an `input` of the scene): placed at the same spot, it is clipped at the same time.
+    //  `key`: the followed element; when it changes (unfolded), the unfolding restarts from the beginning with it.
+    component Unfold(isUnfolded: bool, w: number, h0: number, h1: number, tint: color, edge: color, corner: number = 5, feel: spring = gum, isBare: bool = false, key: number = 0, shouldBounce: bool = false) {
+        prop progress = 0 ~feel
+        follow progress = if(isUnfolded, 1, 0)
+        prop progressBack = 0 ~settle
+        follow progressBack = if(isUnfolded, 1, 0)
+        on change key while isUnfolded { progress: 0 ~0ms; progressBack: 0 ~0ms }
+        let progressShown = if(isUnfolded or shouldBounce, progress, max(0, min(progress, progressBack)))    // `shouldBounce`: the closing bounces too
+        let heightShown = h0 + (h1 - h0) * clamp(progressShown, 0, 1.25)
+        size: w, heightShown
+        group {
+            box { from: 0, 0; size: w, heightShown; corner: corner; color: tint; show: not isBare }
+            box { from: 0, 0; size: w, heightShown; corner: corner; stroke: EDGE_WIDTH; color: edge; opacity: progressBack * 70%; show: not isBare }
+            group {
+                clip box { from: 0, 0; size: w, heightShown; corner: corner }
+                children
+            }
+        }
+    }
+
+    //  "Bubble gum" hover: a small bubble bounce. `hot` (0..1, the `hover` of a zone)
+    //  swells the content by `k` around `cx, cy`, with overshoot (gum spring).
+    //  Shapes only (ring of a diagram node): a text enlarged by `scale` would be blurry.
+    component Wobble(hot: number, cx: number, cy: number, k: number = 0.14, feel: spring = gum) {
+        prop progress = 0 ~feel  // pleamar-lint: allow bounce-return -- hover
+        follow progress = hot
+        group {
+            pivot: cx, cy
+            scale: 1 + k * progress, 1 + k * progress
+            children
+        }
+    }
+
+    //  Mime: the icon tells its action on hover (`hot`, 0..1), around `cx, cy`.
+    //  `kind`: MIME_TURN a full turn (restart), MIME_TILT a tilt (the moon
+    //  setting), MIME_OUT a round trip to the right (log out), MIME_NONE still.
+    let MIME_NONE = 0
+    let MIME_TURN = 1
+    let MIME_TILT = 2
+    let MIME_OUT = 3
+    let MIME_TILT_ALPHA = 28deg     // tilt of MIME_TILT
+    let MIME_OUT_OFFSET_X = 4         // travel of MIME_OUT
+    let MIME_FULL = 360deg
+    let MIME_HALF = 180         // half turn of sin (in degrees, bare number): there and back
+    component Mime(kind: number, hot: number, cx: number, cy: number) {
+        prop progress = 0 ~gum  // pleamar-lint: allow bounce-return -- hover
+        follow progress = hot
+        group {
+            pivot: cx, cy
+            rotate: if(kind == MIME_TURN, progress * MIME_FULL, if(kind == MIME_TILT, 0 - progress * MIME_TILT_ALPHA, 0))
+            move: if(kind == MIME_OUT, sin(clamp(progress, 0, 1) * MIME_HALF) * MIME_OUT_OFFSET_X, 0), 0
+            children
+        }
+    }
+
+    //  Charge: a filling that rises from the bottom (`level`, 0..1) in a frame `w × h` with corners
+    //  `corner`, tinted `tint`; clipped to its frame. Holding a button uses it.
+    component Charge(level: number, w: number, h: number, tint: color, corner: number) {
+        let fillHeight = h * clamp(level, 0, 1)
+        size: w, h
+        group {
+            clip box { from: 0, 0; size: w, h; corner: corner }
+            box { from: 0, h - fillHeight; size: w, fillHeight; color: tint; show: fillHeight > 0.5 }
+        }
+    }
+
+    //  Press: the content swells on hover (`hover`), squashes on press (`pressed`) and
+    //  bounces on release (gum spring). `k_h`: swell, `k_p`: squash.
+    component Press(hover: number, pressed: number, cx: number, cy: number, k_h: number = PRESS_HOVER, k_p: number = PRESS_DOWN) {
+        prop progress = 0 ~gum  // pleamar-lint: allow bounce-return -- press
+        follow progress = hover - pressed * (k_h + k_p) / k_h
+        group {
+            pivot: cx, cy
+            scale: 1 + k_h * progress, 1 + k_h * progress
+            children
+        }
+    }
+
+    //  Pop: "bubble gum" bubble on hover. When the pointer enters, the caller pushes `t`
+    //  (`on enter zone { impulse t POP_KICK }`, prop `~gum` at 0): the content swells, overshoots and
+    //  comes back to its size by itself, even with the pointer resting. `t`: the scale offset, around `cx, cy`.
+    component Pop(t: number, cx: number, cy: number) {
+        group {
+            pivot: cx, cy
+            scale: 1 + t, 1 + t
+            children
+        }
+    }
+
+    //  Sonar: `n` waves leaving (cx, cy) while `isLive` (a scan), widening
+    //  from `r0` to `r0 + reach` while fading. Stopped, it turns off on settle (no cut).
+    //  `every … while` loop, like Flow: off, the scene goes back to sleep.
+    component Sonar(isLive: bool, cx: number, cy: number, tint: color, r0: number = 5, reach: number = 13, n: number = 3, rim: number = 1.2) {
+        prop phase = 0
+        prop on = 0 ~settle
+        follow on = if(isLive, 1, 0)
+        every 200ms while isLive or on > 0.01 { phase: phase + 0.16 ~600ms }
+        group {
+            show: on > 0.01
+            repeat i in 0..4 {
+                let fraction = fract(phase + i / n)
+                ellipse { at: cx, cy; radius: r0 + reach * fraction; stroke: rim; color: tint; opacity: (1 - fraction) * on * 100%; show: i < n }
+            }
+        }
+    }
+
+    //  Glow sweeping a rule of width `w` (at `y`) while `isLive`: a trail of `span` px,
+    //  brightest at the center, cut at the ends of the rule. Stopped, it turns off on settle.
+    component Sweep(isLive: bool, w: number, y: number, tint: color, span: number = 90, h: number = 2) {
+        prop phase = 0
+        prop on = 0 ~settle
+        follow on = if(isLive, 1, 0)
+        every 200ms while isLive or on > 0.01 { phase: phase + 0.12 ~600ms }
+        let seg = span / 8
+        let head = -span + (w + span) * fract(phase)
+        group {
+            show: on > 0.01
+            repeat i in 0..8 {
+                let x0 = max(head + i * seg, 0)
+                let x1 = min(head + (i + 1) * seg, w)
+                box { from: x0, y - h / 2; size: max(x1 - x0, 0), h; color: tint; opacity: (1 - abs(i - 3.5) / 4) * on * 100% }
+            }
+        }
+    }
+
+    //  Tiles of a new image (theme preview): `n` vertical bands of `w / n` px, revealed from
+    //  left to right, one every `TILE_STEP` s, at each change of `key`. Each band is the
+    //  content (`children`) clipped to its frame; `under` (the image before) stays seen while its band
+    //  has not come, then is no longer drawn (`isHeld`: keep it while waiting for the new one). The arriving
+    //  band is lighter (`glint`), then comes back; thin seams (`seam`) separate them during the
+    //  reveal and fade at the end.
+    component Tiles(key: number, w: number, h: number, isHeld: bool = false, glint: color = TILE_GLINT,
+                    seam: color = TILE_SEAM, n: number = TILE_COUNT) {
+        let TILE_STEP = 0.1                  // s between two bands
+        let TILE_GLOW = 0.3                  // s: the glint of the arrived band turns off
+        let TILE_FLASH = 55%                 // glint at its strongest
+        let SEAM_WIDTH = 1                       // seam, px
+        let SEAM_OUT = 0.25                  // s: the seams fade after the last band
+        let end = n * TILE_STEP + TILE_GLOW + SEAM_OUT
+        prop since = 9                       // seconds since the last pick (stopped after `end`; at rest on load)
+        spin since by if(since < end, 1, 0)
+        on change key { since: 0 ~0ms }
+        let tileWidth = w / n
+        let seams = clamp((end - since) / SEAM_OUT, 0, 1)
+        group { show: isHeld or since < end
+            children under
+        }
+        let rest = since >= end
+        repeat i in 0..n {
+            let tileTime = since - i * TILE_STEP
+            group { show: if(rest, i == 0, tileTime >= 0)   // at rest: the 1st band takes everything, in one piece
+                clip box { from: if(rest, 0, i * tileWidth), 0; size: if(rest, w, tileWidth), h }
+                children
+                box { from: i * tileWidth, 0; size: tileWidth, h; color: glint; opacity: TILE_FLASH * clamp(1 - tileTime / TILE_GLOW, 0, 1); show: not rest }
+            }
+            box { from: i * tileWidth - SEAM_WIDTH / 2, 0; size: SEAM_WIDTH, h; color: seam; opacity: seams * 100%; show: i > 0 and seams > 0 }
+        }
+    }
+
+    //  Flow: `n` points sliding from (x0, y0) toward (x1, y1) while `isLive` (radio link,
+    //  tunnel). `every … while` loop: stopped, the scene goes back to sleep (no `time`).
+    component Flow(x0: number, y0: number, x1: number, y1: number, isLive: bool, tint: color, n: number = 4, r: number = 2.2) {
+        prop phase = 0
+        //  The phase accumulates (never reset to 0): the spring gets an ever farther target
+        //  and keeps its speed, hence a continuous scroll, ~1.6 s per interval.
+        every 200ms while isLive { phase: phase + 0.18 ~600ms }
+        group {
+            show: isLive
+            repeat i in 0..6 {
+                let fraction = fract(phase + i / n)
+                ellipse { at: x0 + (x1 - x0) * fraction, y0 + (y1 - y0) * fraction; radius: r; color: tint; opacity: sin(fraction * 180) * 100%; show: i < n }
+            }
+        }
+    }
+
+    //  Curve flow: a soft S from (ax, ay) to (bx, by), `isUpright` for one that leaves and arrives vertically,
+    //  in `rim` turning to `tint` while `isLive`, when CURVE_DOTS dots flow along it from a to b. Loop like Flow.
+    let CURVE_WIDTH = 1.5
+    let CURVE_BEND = 0.25           // share of the way of each half before its control point
+    let CURVE_STEP = 0.12           // share of the way per 200 ms
+    let CURVE_GLOW = 0.5            // share of `tint` in the live stroke
+    let CURVE_DOTS = 2
+    component CurveFlow(ax: number, ay: number, bx: number, by: number, isUpright: bool, isLive: bool, tint: color, rim: color = line, r: number = 2.2) {
+        let spanX = bx - ax
+        let spanY = by - ay
+        prop curvePhase = 0
+        prop curveLit = 0 ~settle
+        follow curveLit = if(isLive, 1, 0)
+        every 200ms while isLive { curvePhase: curvePhase + CURVE_STEP ~600ms }
+        path { at: 0, 0; stroke: CURVE_WIDTH; color: mix(rim, tint, curveLit * CURVE_GLOW)
+            move ax, ay
+            curve ax + spanX / 2, ay + spanY / 2 via ax + if(isUpright, 0, spanX * CURVE_BEND), ay + if(isUpright, spanY * CURVE_BEND, 0)
+            curve bx, by via bx - if(isUpright, 0, spanX * CURVE_BEND), by - if(isUpright, spanY * CURVE_BEND, 0)
+        }
+        group { show: curveLit > ALPHA_EPS
+            repeat k in 0..CURVE_DOTS {
+                let along = fract(curvePhase + k / CURVE_DOTS)
+                let eased = if(along < 0.5, 2 * along * along, 1 - 2 * (1 - along) * (1 - along))
+                ellipse { at: ax + spanX * if(isUpright, eased, along), ay + spanY * if(isUpright, along, eased); radius: r; color: tint; opacity: sin(along * 180) * curveLit * 100% }
+            }
+        }
+    }
+
+    //  March: dashed line of width `w` (dashes `dash`, gaps `gap`, thickness `th`, `tint`, at most `n` dashes)
+    //  that scrolls right by one pattern (dash + gap) per 400 ms while `isLive`. Dashes cut at the bounds, the one
+    //  entering on the left included. Loop like Flow: stopped, the scene goes back to sleep (no `time`).
+    let MARCH_STEP = 0.7        // patterns per 200 ms step (the 600 ms spring gives ~70 % of it: ~1 pattern / 400 ms, measured)
+    component March(w: number, isLive: bool, tint: color, dash: number, gap: number, th: number, n: number) {
+        prop phase = 0
+        every 200ms while isLive { phase: phase + MARCH_STEP ~600ms }
+        let off = fract(phase) * (dash + gap)
+        repeat k in 0..n {
+            let x0 = max(0, (k - 1) * (dash + gap) + off)
+            let x1 = min(w, (k - 1) * (dash + gap) + off + dash)
+            box { from: x0, -th / 2; size: max(0, x1 - x0), th; color: tint; show: x1 > x0 }
+        }
+    }
+
+    //  Trail: fill of a line of width `w` up to `level` (0 to 1, `ease` spring, without overshoot),
+    //  glowing head at the front and sparks escaping backward while `isLive` (loop like Flow).
+    let TRAIL_GLOW  = 6         // radius of the halo of the head
+    let TRAIL_SPARK = 1.4       // radius of a spark
+    let TRAIL_RUN   = 24        // length of the run of a spark, behind the head
+    let TRAIL_RISE  = 4         // maximum vertical offset of a spark
+    let TRAIL_STEP  = 0.18      // advance of the sparks per step
+    let TRAIL_SPARKS = 5        // number of sparks
+    let TRAIL_WAVE  = 140       // vertical phase shift between two sparks (degrees)
+    let TRAIL_ARC   = 180       // half turn of sine: the spark is born and dies transparent
+    let TRAIL_HEAD  = 2         // radius of the head point
+    component Trail(level: number, isLive: bool, w: number, tint: color) {
+        prop fill = 0 ~ease
+        follow fill = max(0, min(1, level))
+        prop phase = 0
+        every 200ms while isLive { phase: phase + TRAIL_STEP ~600ms }
+        let head = w * fill
+        group {
+            clip box { from: 0, 0 - TRAIL_GLOW; size: w, 2 * TRAIL_GLOW + 1 }
+            box { from: 0, 0; size: head, 1; color: tint }
+            group {
+                show: isLive and fill > 0
+                ellipse { at: head, 0.5; radius: TRAIL_GLOW; color: tint; opacity: 0.5 * 100% }
+                ellipse { at: head, 0.5; radius: TRAIL_HEAD; color: tint }
+                repeat i in 0..TRAIL_SPARKS {
+                    let fraction = fract(phase + i / TRAIL_SPARKS)
+                    ellipse { at: max(0, head - TRAIL_RUN * fraction), 0.5 + TRAIL_RISE * fraction * sin(i * TRAIL_WAVE); radius: TRAIL_SPARK; color: tint; opacity: sin(fraction * TRAIL_ARC) * 100% }
+                }
+            }
+        }
+    }
+
+    //  Spin: the content turns around (cx, cy) while `isTurning` (cover art of a track
+    //  playing), about one turn in 4 s; stopped, it slows and stops where it is (no return).
+    //  `every … while` loop, like Flow: stopped, the scene goes back to sleep (no `time`). `speed`: multiplies
+    //  the speed (1 by default: that of cover art).
+    let SPIN_STEP = 0.05        // share of a turn per 200 ms step
+    component Spin(isTurning: bool, cx: number, cy: number, speed: number = 1) {
+        prop phase = 0
+        every 200ms while isTurning { phase: phase + SPIN_STEP * speed ~600ms }
+        group {
+            pivot: cx, cy
+            rotate: phase * 360deg
+            children
+        }
+    }
+
+    //  Liquid in a track `w` × `h` (a volume): filled up to `level` (0..1), straight front.
+    //  `isDrained`: the track empties. The filling follows on two `ease` in a row (ease-in-out, never
+    //  overshoots), clipped to the track. `glint`: the reflection on the liquid.
+    component Liquid(level: number, w: number, h: number, tint: color, empty: color, glint: color, isDrained: bool = false) {
+        prop lead = 0 ~ease                  // two springs in a row: smooth start and arrival (ease-in-out)
+        follow lead = if(isDrained, 0, clamp(level, 0, 1))
+        prop fill = 0 ~ease
+        follow fill = lead
+        let fillWidth = fill * w
+        size: w, h
+        group {
+            clip box { from: 0, 0; size: w, h; corner: h / 2 }
+            box { from: 0, 0; size: w, h; color: empty }
+            box { from: 0, 0; size: fillWidth, h; color: tint; show: fill > 0.002 }
+            line { from: h / 2, h * 0.3; to: max(fillWidth - h / 2, h / 2), h * 0.3; width: 1.2; color: glint; opacity: 35%; show: fillWidth > h }
+        }
+    }
+
+    //  Sun that becomes a moon (a brightness `level`, 0..1) at center `cx, cy`, radius `r`:
+    //  8 rays whose length follows the level and that turn with it; under `night`, they
+    //  retract and a shadow disc (`shade`, the background color) slides over the disc to
+    //  leave only a crescent, tinted `moon`. Switches on `feel`, back on settle.
+    let RAY_GAP = 2.5           // gap disc → ray
+    let RAY_LEN = 5             // length of a ray in full day
+    let RAY_WIDTH = 1.6
+    component Eclipse(level: number, cx: number, cy: number, r: number, sun: color, moon: color, shade: color, night: number = 0.15, feel: spring = gum) {
+        let levelClamped = clamp(level, 0, 1)
+        let dark = levelClamped < night
+        prop darkAmount = 0 ~feel
+        follow darkAmount = if(dark, 1, 0)
+        prop darkAmountBack = 0 ~settle
+        follow darkAmountBack = if(dark, 1, 0)
+        let darkShown = if(dark, darkAmount, max(0, min(darkAmount, darkAmountBack)))
+        let len = RAY_LEN * (0.3 + 0.7 * levelClamped) * (1 - clamp(darkShown, 0, 1))
+        repeat i in 0..8 {
+            let angle = i * 45 + levelClamped * 45
+            line { from: cx + (r + RAY_GAP) * cos(angle), cy + (r + RAY_GAP) * sin(angle)
+                   to: cx + (r + RAY_GAP + len) * cos(angle), cy + (r + RAY_GAP + len) * sin(angle)
+                   width: RAY_WIDTH; color: sun; opacity: (1 - darkAmountBack) * 100%; show: len > 0.3 }
+        }
+        group {
+            clip ellipse { at: cx, cy; radius: r }
+            ellipse { at: cx, cy; radius: r; color: mix(sun, moon, darkAmountBack) }
+            ellipse { at: cx + r * (2.2 - 1.65 * darkShown), cy - r * 0.35 * darkShown; radius: r; color: shade }
+        }
+    }
+
+    //  Halo: a soft `tint` glow over `w` × `h` from `x, y`, brighter as
+    //  `level` (0..1) is higher, at most `peak`. For a light bathing a page.
+    component Halo(level: number, x: number, y: number, w: number, h: number, tint: color, peak: number, corner: number = 0) {
+        group {
+            opacity: peak * clamp(level, 0, 1)
+            mask: radial x + w / 2, y radius 0 to h        // zero before the bottom of the frame: fade to the end
+            box { from: x, y; size: w, h; corner: corner; color: tint }
+        }
+    }
+
+    //  Throb: stretches its content vertically around (cx, cy), like an equalizer
+    //  bar: by `reach` px at most (for a shape of radius `r`), according to `level` (0..1)
+    //  and two beats specific to rank `rank` (each copy has its rhythm). Zero level:
+    //  shape untouched, clock stopped (nothing spins in silence). A jump of `level` (dot
+    //  becoming or ceasing to be active) goes through smoothly (`amount ~settle`).
+    component Throb(level: number, rank: number, cx: number, cy: number, r: number, reach: number) {
+        prop amount = 0 ~settle
+        follow amount = clamp(level, 0, 1)
+        prop phase = 0
+        spin phase by if(amount > EQUALIZER_EPS, 1, 0)
+        let beat = 0.5 + EQUALIZER_MIX * sin(phase * (EQUALIZER_FREQUENCY_1 + rank * EQUALIZER_FREQUENCY_STEP_1) + rank * EQUALIZER_PHASE_1) + EQUALIZER_MIX * sin(phase * (EQUALIZER_FREQUENCY_2 - rank * EQUALIZER_FREQUENCY_STEP_2) + rank * EQUALIZER_PHASE_2)
+        let throbAmount = reach * amount * beat
+        group {
+            pivot: cx, cy
+            scale: 1, 1 + throbAmount / (2 * r)
+            children
+        }
+    }
+
+    //  WaveDot: a dot (center `dot_x`, radius `r`, in the box x, y, w, h) that becomes
+    //  a wave according to `m` (0..1): it elongates from its place to the whole width of the
+    //  box, thins down to `line` (half thickness) and ripples by `amp` px at most, at a rhythm
+    //  specific to its rank `rank`; color `tint`, opacity `alpha`. `m` under WAVE_EPS: nothing is
+    //  drawn (the caller shows its dot), the scene goes back to sleep.
+    component WaveDot(m: number, x: number, y: number, w: number, h: number, dot_x: number, r: number,
+                      line: number, rank: number, tint: color, alpha: number = 1, amp: number = WAVE_AMP) {
+        shader workspace_wave { at: x, y; size: w, h; show: m > WAVE_EPS
+                                values: m, dot_x, r, line, amp, rank, alpha; colors: tint }
+    }
+}

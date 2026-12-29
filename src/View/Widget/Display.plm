@@ -1,0 +1,38 @@
+// Screen and Keyboard pages: the brightness row.
+
+import "../Theme/Tokens.plm"
+import "../Theme/Icons.plm"
+import "../Theme/Type.plm"
+import "../Theme/Motion.plm"
+import "../Component/Surfaces.plm"
+import "../Component/Controls.plm"
+
+library DisplayUi {
+    //  Brightness: the liquid track of the sound (full width, Motion.Liquid), filled up to the
+    //  level. Without backlight (`isOk` false): inactive. `isPercentShown` false: `value` on the right instead
+    //  of the percentage. The grey bar shows only with `isWaiting` and `waitCount: 1`.
+    component BrightnessRow(level: number, isOk: bool, set: event, grab: event, w: number = PAGE_WIDTH, icon: text = Icons.sun,
+                        label: text = "Brightness", isPercentShown: bool = true, value: text = "",
+                        isWaiting: bool = false, isSeen: bool = true, waitCount: number = 0) {
+        let centerY = ROW_HEIGHT / 2
+        let trackWidth = w - TEXT_X - LEVEL_VALUE_WIDTH
+        let levelClamped = clamp(level, 0, 1)
+        size: w, ROW_HEIGHT
+        Glyph(icon, sz: ICON_LARGE, tone: ink, x: ICON_X, y: centerY, ax: ALPHA_MID, ay: ALPHA_MID, fade: if(isOk, ALPHA_REST, ALPHA_OFF))
+        //  Awaited value: a grey bar stands for the track and its value (`waitCount` 1).
+        repeat n in 0..waitCount {
+            group { move: TEXT_X, centerY - LEVEL_HEIGHT / 2; WaitBar(w - CARD_EDGE - TEXT_X, LEVEL_HEIGHT, isWaiting, isLit: isSeen, delay: WAIT_DELAY) }
+        }
+        row { at: TEXT_X, centerY; anchor: left middle
+            show: not (isWaiting and waitCount > 0)
+            Slider(levelClamped, set, grab, label, trackWidth, isEnabled: isOk) {
+                group {
+                    move: 0, (CTL_HEIGHT - LEVEL_HEIGHT) / 2
+                    Liquid(levelClamped, trackWidth, LEVEL_HEIGHT, sunlit, line, ink)
+                }
+            }
+        }
+        Meta("{round(levelClamped * 100)} %", x: w - CARD_EDGE, y: centerY, ax: ALPHA_END, ay: ALPHA_MID, fade: if(isOk, ALPHA_FULL, ALPHA_OFF)) { show: isPercentShown and not isWaiting }
+        Meta(value, x: w - CARD_EDGE, y: centerY, ax: ALPHA_END, ay: ALPHA_MID, fade: if(isOk, ALPHA_FULL, ALPHA_OFF)) { show: not isPercentShown and not isWaiting }
+    }
+}

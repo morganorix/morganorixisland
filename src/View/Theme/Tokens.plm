@@ -1,0 +1,304 @@
+// Tokens: the only source of colors, font, type scale and radii.
+// Changing theme = changing this file (or overriding it with a `let` of the same name).
+
+library Theme {
+    // backgrounds
+    fact backgroundRed = 0.1098
+    fact backgroundGreen = 0.1059
+    fact backgroundBlue = 0.0902
+    let background = rgb(backgroundRed, backgroundGreen, backgroundBlue)
+    fact cardRed = 0.1451
+    fact cardGreen = 0.1412
+    fact cardBlue = 0.1216
+    let card = rgb(cardRed, cardGreen, cardBlue)
+    fact card2Red = 0.1725
+    fact card2Green = 0.1686
+    fact card2Blue = 0.1451
+    let card2 = rgb(card2Red, card2Green, card2Blue)
+    fact lineRed = 0.2039
+    fact lineGreen = 0.2
+    fact lineBlue = 0.1725
+    let line = rgb(lineRed, lineGreen, lineBlue)
+    fact edgeRed = 0.1647
+    fact edgeGreen = 0.1608
+    fact edgeBlue = 0.1412
+    let edge = rgb(edgeRed, edgeGreen, edgeBlue)     // border of the panel and the toast
+    fact hoverRed = 0.1765
+    fact hoverGreen = 0.1882
+    fact hoverBlue = 0.1412
+    let hover = rgb(hoverRed, hoverGreen, hoverBlue)     // hover of a row
+    fact ringRed = 0.2039
+    fact ringGreen = 0.2157
+    fact ringBlue = 0.1647
+    let ring = rgb(ringRed, ringGreen, ringBlue)     // disc behind an icon
+    fact wellRed = 0.0863
+    fact wellGreen = 0.0824
+    fact wellBlue = 0.0667
+    let well = rgb(wellRed, wellGreen, wellBlue)     // sunk background of an input field
+    fact chipBackgroundRed = 0.1843
+    fact chipBackgroundGreen = 0.2118
+    fact chipBackgroundBlue = 0.149
+    let chipBackground = rgb(chipBackgroundRed, chipBackgroundGreen, chipBackgroundBlue)
+    fact chipRedRed = 0.2275
+    fact chipRedGreen = 0.1529
+    fact chipRedBlue = 0.1412
+    let chipRed = rgb(chipRedRed, chipRedGreen, chipRedBlue)   // red chip (shortcut of a video capture)
+
+    // inks
+    fact inkRed = 0.9098
+    fact inkGreen = 0.8941
+    fact inkBlue = 0.8471
+    let ink = rgb(inkRed, inkGreen, inkBlue)
+    let NIGHT = #000000                        // black under and over a photo
+    fact dimRed = 0.5608
+    fact dimGreen = 0.5451
+    fact dimBlue = 0.4941
+    let dim = rgb(dimRed, dimGreen, dimBlue)
+    fact idleRed = 0.3333
+    fact idleGreen = 0.3255
+    fact idleBlue = 0.2902
+    let idle = rgb(idleRed, idleGreen, idleBlue)     // empty workspace
+    fact offInkRed = 0.4784
+    fact offInkGreen = 0.4784
+    fact offInkBlue = 0.4784
+    let offInk = rgb(offInkRed, offInkGreen, offInkBlue)    // icon and label of a disabled button: neutral grey, without the warm tint of `dim`
+
+    // accents
+    fact greenRed = 0.6627
+    fact greenGreen = 0.7686
+    fact greenBlue = 0.498
+    let green = rgb(greenRed, greenGreen, greenBlue)
+    fact brickRed = 0.4314
+    fact brickGreen = 0.2902
+    fact brickBlue = 0.2588
+    let brick = rgb(brickRed, brickGreen, brickBlue)
+    fact redRed = 0.8784
+    fact redGreen = 0.3922
+    fact redBlue = 0.3529
+    let red = rgb(redRed, redGreen, redBlue)
+    fact amberRed = 0.851
+    fact amberGreen = 0.7059
+    fact amberBlue = 0.3529
+    let amber = rgb(amberRed, amberGreen, amberBlue)
+    fact warmRed = 0.9098
+    fact warmGreen = 0.5765
+    fact warmBlue = 0.3529
+    let warm = rgb(warmRed, warmGreen, warmBlue)      // night light: warm light (low Kelvin)
+    fact coolRed = 0.6118
+    fact coolGreen = 0.7608
+    fact coolBlue = 0.8784
+    let cool = rgb(coolRed, coolGreen, coolBlue)      // …and cold (high Kelvin)
+    fact sunlitRed = 0.949
+    fact sunlitGreen = 0.8353
+    fact sunlitBlue = 0.5412
+    let sunlit = rgb(sunlitRed, sunlitGreen, sunlitBlue)      // brightness sun, halo
+    fact voltRed = 0.9608
+    fact voltGreen = 0.851
+    fact voltBlue = 0.0392
+    let volt = rgb(voltRed, voltGreen, voltBlue)      // electric yellow: battery charging
+    //  Abstract disc of the large player (no cover art): olive background, overlapping circles
+    fact artBaseRed = 0.4196
+    fact artBaseGreen = 0.4157
+    fact artBaseBlue = 0.3333
+    let artBase = rgb(artBaseRed, artBaseGreen, artBaseBlue)
+    fact artRedRed = 0.7843
+    fact artRedGreen = 0.3333
+    fact artRedBlue = 0.3137
+    let artRed = rgb(artRedRed, artRedGreen, artRedBlue)
+    fact artBlueRed = 0.3647
+    fact artBlueGreen = 0.5529
+    fact artBlueBlue = 0.6902
+    let artBlue = rgb(artBlueRed, artBlueGreen, artBlueBlue)
+    fact artAmberRed = 0.851
+    fact artAmberGreen = 0.6275
+    fact artAmberBlue = 0.3137
+    let artAmber = rgb(artAmberRed, artAmberGreen, artAmberBlue)
+    fact artNavyRed = 0.1804
+    fact artNavyGreen = 0.2275
+    fact artNavyBlue = 0.4
+    let artNavy = rgb(artNavyRed, artNavyGreen, artNavyBlue)
+    fact artPlumRed = 0.2902
+    fact artPlumGreen = 0.1843
+    fact artPlumBlue = 0.3098
+    let artPlum = rgb(artPlumRed, artPlumGreen, artPlumBlue)
+
+    // shape: window radius, the one of Hyprland (decoration.rounding) that foot uses
+    let CORNER_RADIUS = 5
+    let RADIUS_CARD = 6               // card, menu row
+    let RADIUS_CTL  = 4               // button, click zone
+    let RADIUS_CHIP = 3               // chip
+
+    // spacing (gap, padding, margins, insets): the single scale
+    let SPACE_XXS = 2
+    let SPACE_EXTRA_SMALL  = 4
+    let SPACE_SMALL   = 6
+    let SPACE_MEDIUM   = 8
+    let SPACE_LARGE   = 10
+    let SPACE_EXTRA_LARGE  = 12
+    let SPACE_XXL = 16
+
+    let SEND_WIDTH = 90
+
+    // state opacities
+    let ALPHA_FULL  = 100%
+    let ALPHA_REST  = 85%            // control at rest, row icon
+    let ALPHA_SOFT  = 70%            // icon button at rest, box veil
+    let ALPHA_DIM   = 55%            // recessed background
+    let ALPHA_OFF   = 45%            // disabled
+    let ALPHA_GHOST = 30%            // extra on hover, disabled control
+    let ALPHA_STEP  = 15%            // press, small extra
+    let ALPHA_HALO  = 18%            // halo of the Brightness page, at its strongest
+    let ALPHA_EPS   = 0.02           // "still visible" threshold of an animated opacity
+
+    // strokes
+    let EDGE_WIDTH = 1.2             // state border of a card
+    // countdown ring of the toast (Controls.CountRing)
+    let RING_WIDTH = 1.5
+    let RING_RED = 11
+    let RING_FULL = 360deg
+    let ringColor = green
+
+    // type scale (text): base sizes × `textScale`, the size chosen on the Fonts
+    // page (Controller/Fonts); glyphs (ic_*) and heights do not follow it.
+    fact textScale = 1
+    let fontSizeExtraSmall = 9.5 * textScale     // chip, date
+    let fontSizeSmall  = 10.5 * textScale    // meta: "il y a", subtitle, button
+    let fontSizeMedium  = 11 * textScale      // secondary body, value
+    let FONT_SIZE_INPUT = 12.5              // input field: the engine reads its size at load, it does not follow textScale
+    let TEXT_SCALE_MAX = 1.2         // largest scale of SIZES (Controller/Fonts.luau): a field is drawn at it, then shrunk
+    let fontSizeLarge  = FONT_SIZE_INPUT * textScale  // row title
+    let NUMERAL_SIZE = 76                   // number of the workspace porthole: fixed, like its frame
+    let fontSizeExtraLarge = 13.5 * textScale    // page title, time
+    let fontSizeXxl = 21 * textScale     // title of the large player
+    // glyphs
+    let ICON_SMALL = 12                // ✕, ↵
+    let ICON_MEDIUM = 13                // ›, ←, bell
+    let ICON_LARGE = 15                // row icon
+    let ICON_EXTRA_LARGE = 20               // controls of the large player (⏮ ⏯ ⏭)
+    // weights
+    let WEIGHT_LIGHT    = 300             // lock screen hour
+    let WEIGHT_REGULAR  = 400
+    let WEIGHT_MEDIUM  = 500
+    let WEIGHT_SEMIBOLD = 600
+    let WEIGHT_BOLD = 700
+
+    // lock screen: measures in units of a reference screen, scaled by min(width / REF, height / REF) (0.58 px
+    // per unit on a 1920 × 1080 screen); its two text sizes do not follow `textScale`.
+    // ranks of sessionAct (Session.ACTIONS): the menu's SessionRow and the lock screen's LockButtons
+    let SESS_OFF    = 0
+    let SESS_REBOOT = 1
+    let SESS_SLEEP  = 2
+    let SESS_LOCK   = 3
+    // LOCK_REF_* = BubbleMotion.REF_*: change both
+    let LOCK_REF_WIDTH = 3310
+    let LOCK_REF_HEIGHT = 1862
+    let LOCK_HOUR_SIZE = 340
+    let LOCK_HOUR_BASE = 600          // baseline of the hour
+    let LOCK_DATE_SIZE = 36
+    let LOCK_DATE_BASE = 676          // baseline of the date
+    // countdown of the blocked bubble: size of its letters, width it may take, width of a digit, of the gap
+    // and unit, of the unit letter alone (shares of the size), largest number shown
+    let LOCK_COUNT_SIZE = 26
+    let LOCK_COUNT_FIT = 60
+    let LOCK_COUNT_CELL = 0.62
+    let LOCK_COUNT_UNIT = 0.75
+    let LOCK_COUNT_LETTER = 0.45
+    let LOCK_COUNT_MAX = 999999
+    let LOCK_ASCENT = 1.045           // baseline below the top of a text, as a share of its size (Quicksand)
+    let LOCK_INK_ALPHA = 94%
+    let LOCK_SHADE_BLUR = 22          // soft shadow under the hour and the date
+    let LOCK_SHADE_ALPHA = 34%
+    let LOCK_PHOTO_LIGHT = 0.74       // the wallpaper, multiplied by this
+    let LOCK_PHOTO_ZOOM = 0.16        // the photo at rest is this much larger, around the screen centre
+    let LOCK_PHOTO_STEP = 0.25        // the photo slides by quarters of a logical pixel
+    let LOCK_FRAME_SHADE = 0.72       // dark frame: colour × (1 − SHADE × smoothstep(IN, OUT, distance))
+    let LOCK_FRAME_IN = -569          // signed distance to the rounded screen edge (negative inside)
+    let LOCK_FRAME_OUT = 69
+    let LOCK_FRAME_RADIUS = 517
+    // bubble of the lock screen: slide of the photo and of the hour against its place, swelling while the
+    // password is checked, side of the box it is drawn in (all in reference units)
+    let LOCK_SLIDE_X = 0.13
+    let LOCK_SLIDE_Y = 0.15
+    let LOCK_SLIDE_CLOCK = 0.4
+    let LOCK_BUBBLE_SWELL = 13
+    let LOCK_BUBBLE_BOX = 800
+    // the opening: room around the bar for its shadow (px), digits swinging back after the burst (decay, and
+    // 15 radians a second told in degrees), share of the leaving by which the hour is gone, time of the buttons
+    let LOCK_OPEN_MARGIN = 60
+    let LOCK_REBOUND_DECAY = 4.5
+    let LOCK_REBOUND_TURN = 859.44
+    let LOCK_CLOCK_GONE = 0.5
+    let LOCK_BUTTONS_GONE = 0.45
+    // seconds after which the scene drops the entrance whatever the logic does
+    let LOCK_ENTRANCE_GUARD = 5
+    let LOCK_UNSEEN_TEXT = 1             // size of a text nobody reads: decode signals, hidden field
+    let LOCK_PHOTO_WAIT = 3              // s the lock behind the curtain waits for its photo, at most
+    // sign of the loading curtain (reference units): centre dot, first radius of the rings, how far they
+    // travel, their stroke
+    let CURTAIN_DOT = 16
+    let CURTAIN_RING = 24
+    let CURTAIN_REACH = 60
+    let CURTAIN_RIM = 4
+    let LOCK_BUTTON_COUNT = 3         // = Constants.LOCK_BUTTONS
+    // the letters pushed by the bubble (shader `lock_push`): share of its radius they move by, radius from
+    // which the push grows and over how much, distance over which it fades; nothing below LOCK_PUSH_MIN px
+    let LOCK_PUSH_SHARE = 0.42
+    let LOCK_PUSH_FROM = 16
+    let LOCK_PUSH_SPAN = 90
+    let LOCK_PUSH_FADE = 50
+    let LOCK_PUSH_MIN = 0.5
+    let LOCK_PUSH_WIDTH = 1120        // zone of the effect: the hour and date, with the room their letters take
+    let LOCK_PUSH_HEIGHT = 540
+    let LOCK_PUSH_TOP = 260
+    let LOCK_TEXT_HALF_WIDTH = 480    // the ink of the hour and date, at least
+    let LOCK_TEXT_TOP = 340
+    let LOCK_TEXT_BOTTOM = 700
+    let LOCK_HELD_BOX = 0.002
+    let LOCK_NO_RED = #000000                  // the bubble adds this much of `red` at its heart
+    // the three session drops, bottom right: distance of the first center from the right edge, step, height
+    // of the centers above the bottom, rise on hover, fall below the edge once leaving, hover zone at rest,
+    // place of the name above the bottom edge, box of shader `lock_buttons` around one drop (= its BOX_UNITS).
+    let LOCK_BUTTON_X = 280
+    let LOCK_BUTTON_STEP = 100
+    let LOCK_BUTTON_REST = 25
+    let LOCK_BUTTON_LIFT = 36
+    let LOCK_BUTTON_SINK = 130
+    let LOCK_BUTTON_WIDTH = 92
+    let LOCK_BUTTON_HEIGHT = 62
+    let LOCK_BUTTON_ICON = 29
+    let LOCK_NAME_SIZE = 26
+    let LOCK_NAME_Y = 128
+    let LOCK_BUTTON_BOX_WIDTH = 200
+    let LOCK_BUTTON_BOX_HEIGHT = 220
+
+    // line height of running text (Prose)
+    let LINE_HEIGHT_PROSE = 1.45
+
+    // fonts shipped with the menu (assets/fonts/, OFL license next to each one): weights WEIGHT_REGULAR…WEIGHT_BOLD (Quicksand also WEIGHT_LIGHT);
+    // = the BUNDLED list of src/Controller/Fonts.luau
+    font file "../../../assets/fonts/Quicksand/Quicksand-Light.ttf"
+    font file "../../../assets/fonts/Quicksand/Quicksand-Regular.ttf"
+    font file "../../../assets/fonts/Quicksand/Quicksand-Medium.ttf"
+    font file "../../../assets/fonts/Quicksand/Quicksand-SemiBold.ttf"
+    font file "../../../assets/fonts/Quicksand/Quicksand-Bold.ttf"
+    font file "../../../assets/fonts/Lato/Lato-Regular.ttf"
+    font file "../../../assets/fonts/Lato/Lato-Medium.ttf"
+    font file "../../../assets/fonts/Lato/Lato-SemiBold.ttf"
+    font file "../../../assets/fonts/Lato/Lato-Bold.ttf"
+    font file "../../../assets/fonts/JosefinSans/JosefinSans-Regular.ttf"
+    font file "../../../assets/fonts/JosefinSans/JosefinSans-Medium.ttf"
+    font file "../../../assets/fonts/JosefinSans/JosefinSans-SemiBold.ttf"
+    font file "../../../assets/fonts/JosefinSans/JosefinSans-Bold.ttf"
+    font file "../../../assets/fonts/Raleway/Raleway-Regular.ttf"
+    font file "../../../assets/fonts/Raleway/Raleway-Medium.ttf"
+    font file "../../../assets/fonts/Raleway/Raleway-SemiBold.ttf"
+    font file "../../../assets/fonts/Raleway/Raleway-Bold.ttf"
+    // font: `family: Theme.font` everywhere; rewritten by Controller/Fonts (choice of the Fonts page)
+    text font = "Quicksand"
+    // Nerd Font glyph placed in a text line (bell of the bar, ✕, badge)
+    text mono = "JetBrainsMono Nerd Font"
+    // centered icons: the Propo variant has the advance of its drawing (Mono overflows on the right)
+    text iconFont = "JetBrainsMono Nerd Font Propo"
+    // font of the comments drawn by bin/capture (FONT), for the editor preview
+    text captureFont = "Lato"
+}

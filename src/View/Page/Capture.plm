@@ -1,0 +1,33 @@
+// Home › "Enregistrer l'écran" (Controller/Capture.luau): the image and video capture modes,
+// as tiles (a click or Ctrl+Shift+3/4/5, 6/7/8: the same capture), the folders they are stored in,
+// and the video settings (frames per second, computer sound, microphone).
+part PageCapture {
+    // Screen recording page: capture modes and video settings.
+    page capture "Screen recording" {
+        let CAP_TILE_WIDTH = (PAGE_WIDTH - 2 * GAP) / 3
+        let FPS_LOW = 30                    // = Capture.FPS
+        let FPS_HIGH = 60
+        column pg_capture { at: PAGE_X, PAGE_Y
+            Page("SCREEN RECORDING", navigateBack) {
+                Section("Image") { FolderLink(captureDirectory, captureFolder, arg: 0) }
+                row { gap: GAP
+                    CaptureTile(0, "Area", "3", capture_shot, w: CAP_TILE_WIDTH)
+                    CaptureTile(1, "Window", "4", capture_shot, w: CAP_TILE_WIDTH)
+                    CaptureTile(2, "Full screen", "5", capture_shot, w: CAP_TILE_WIDTH)
+                }
+                Section("Video") { FolderLink(captureVdir, captureFolder, arg: 1) }
+                row { gap: GAP
+                    CaptureTile(0, "Area", "6", capture_record, isVideo: true, w: CAP_TILE_WIDTH)
+                    CaptureTile(1, "Window", "7", capture_record, isVideo: true, w: CAP_TILE_WIDTH)
+                    CaptureTile(2, "Full screen", "8", capture_record, isVideo: true, w: CAP_TILE_WIDTH)
+                }
+                CaptureOption("Frames per second") {
+                    ChipButton("30", captureSetFps, tone: if(capture_fps == FPS_LOW, background, dim), fill: if(capture_fps == FPS_LOW, green, chipBackground), arg: FPS_LOW)
+                    ChipButton("60", captureSetFps, tone: if(capture_fps == FPS_HIGH, background, dim), fill: if(capture_fps == FPS_HIGH, green, chipBackground), arg: FPS_HIGH)
+                }
+                CaptureOption("Computer sound") { Toggle(capture_sound, captureFlipSound) }
+                CaptureOption("Microphone", isLast: true) { Toggle(capture_mic, captureFlipMic) }
+            }
+        }
+    }
+}
