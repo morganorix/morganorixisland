@@ -12,6 +12,8 @@ It talks directly to the system services (`iwd`, BlueZ, PipeWire, WireGuard), wi
 ![Hyprland](https://img.shields.io/badge/Hyprland-0.57+-58E1FF?logo=hyprland&logoColor=white)
 [![Ko-fi](https://img.shields.io/badge/Ko--fi-Support-FF5E5B?logo=kofi&logoColor=white)](https://ko-fi.com/morganorix)
 
+https://github.com/user-attachments/assets/744008d3-a10e-451b-b1dd-3c80704e8f6f
+
 - **Home**: switch between 5 workspaces, read the time, control the media player, see the battery, and lock, suspend, restart or shut down.
 - **Applications and search**: open applications by folder, keep favorites, choose the default browser or mail program, type to find a menu entry.
 - **Notifications**: the menu is the notification server: cards grouped by application, history, do not disturb.

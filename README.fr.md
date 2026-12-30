@@ -11,6 +11,8 @@ Il parle directement aux services du système (`iwd`, BlueZ, PipeWire, WireGuard
 ![Artix Linux](https://img.shields.io/badge/Artix_Linux-10A0CC?logo=artixlinux&logoColor=white)
 ![Hyprland](https://img.shields.io/badge/Hyprland-0.57+-58E1FF?logo=hyprland&logoColor=white)
 
+https://github.com/user-attachments/assets/744008d3-a10e-451b-b1dd-3c80704e8f6f
+
 - **Accueil** : passer d'un bureau à l'autre (5), lire l'heure, commander le lecteur, voir la batterie, verrouiller, mettre en veille, redémarrer ou éteindre.
 - **Applications et recherche** : ouvrir les applications par dossier, garder des favorites, choisir le navigateur ou la messagerie par défaut, taper pour trouver une entrée du menu.
 - **Notifications** : le menu est le serveur de notifications : cartes groupées par application, historique, ne pas déranger.
