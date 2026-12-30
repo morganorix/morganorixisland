@@ -2,7 +2,7 @@
 # Installs the pleamar desktop: packages, menu, engine, then the configuration, last.
 # Until that last step none of your files is modified; run it again after a failure, it resumes.
 # An update replaces the menu and the engine together, once the new ones work.
-# Usage: ./install.sh [--dry-run] [--yes] [--no-boot]   (--no-boot: no loading screen, no automatic login)
+# Usage: ./dots/install.sh [--dry-run] [--yes] [--no-boot]   (--no-boot: no loading screen, no automatic login)
 # shellcheck source-path=SCRIPTDIR
 set -eu
 
@@ -33,7 +33,7 @@ for option; do
         --dry-run) is_dry=1 ;;
         --yes) is_yes=1 ;;
         --no-boot) is_boot='' ;;
-        *) die "unknown option: $option (./install.sh [--dry-run] [--yes] [--no-boot])" ;;
+        *) die "unknown option: $option ($0 [--dry-run] [--yes] [--no-boot])" ;;
     esac
 done
 
@@ -284,4 +284,4 @@ say ""
 say "Installed."
 [ -z "$kept" ] || say "Changed by you and kept, the new version is beside each one (.new):$kept"
 say "Next: restart, Hyprland opens by itself."
-say "Super + Space opens the menu. ./uninstall.sh gives your files back."
+say "Super + Space opens the menu. $HERE/uninstall.sh gives your files back."

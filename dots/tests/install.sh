@@ -1,7 +1,7 @@
 #!/bin/sh
 # Tries install.sh and uninstall.sh in a temporary home, with fake sudo, pacman and cargo and local
 # repositories: nothing is downloaded, nothing is installed on this computer.
-# Usage: tests/install.sh
+# Usage: ./dots/tests/install.sh
 set -u
 HERE=$(cd "$(dirname "$0")/.." && pwd)
 T=$(mktemp -d)

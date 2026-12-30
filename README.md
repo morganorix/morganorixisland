@@ -246,8 +246,8 @@ With the installer:
 | `~/.local/state/pleamar-dots/original/` | Installer: your files from before |
 | `~/.local/state/pleamar-dots/manifest` | Installer: list of what was installed |
 
-`XDG_DATA_HOME` and `XDG_STATE_HOME` move the menu's folders under `~/.local/share` and `~/.local/state`. The installer does not support another
-`XDG_DATA_HOME` or `XDG_CONFIG_HOME` yet.
+`XDG_DATA_HOME` and `XDG_STATE_HOME` move the menu's folders under `~/.local/share` and `~/.local/state`.
+The installer does not support another `XDG_DATA_HOME` or `XDG_CONFIG_HOME` yet.
 
 ## Administrator rights
 

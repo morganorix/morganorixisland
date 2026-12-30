@@ -248,8 +248,8 @@ Avec l'installateur :
 | `~/.local/state/pleamar-dots/original/` | Installateur : vos fichiers d'avant |
 | `~/.local/state/pleamar-dots/manifest` | Installateur : liste de ce qui a été posé |
 
-`XDG_DATA_HOME` et `XDG_STATE_HOME` déplacent les dossiers du menu placés sous `~/.local/share` et `~/.local/state`. L'installateur ne prend pas encore en
-charge un autre `XDG_DATA_HOME` ou `XDG_CONFIG_HOME`.
+`XDG_DATA_HOME` et `XDG_STATE_HOME` déplacent les dossiers du menu placés sous `~/.local/share` et `~/.local/state`.
+L'installateur ne prend pas encore en charge un autre `XDG_DATA_HOME` ou `XDG_CONFIG_HOME`.
 
 ## Droits administrateur
 

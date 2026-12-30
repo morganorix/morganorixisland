@@ -1,6 +1,6 @@
 #!/bin/sh
 # Gives back the configuration files that were there before install.sh. A file you changed since is kept.
-# Usage: ./uninstall.sh
+# Usage: ./dots/uninstall.sh
 # shellcheck source-path=SCRIPTDIR
 set -eu
 
