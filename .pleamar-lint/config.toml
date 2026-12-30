@@ -181,7 +181,7 @@ options = { pattern = '"[^"]*[\p{L}--[a-zA-Z]][^"]*"', comment = "//", message =
 # comments of the scripts in English (shell, Python, fish)
 [rules.comment-language-scripts]
 kind = "comment-language"
-files = ["bin/**", "tests/**/*.sh"]
+files = ["bin/**", "tests/**/*.sh", "dots/**/*.sh"]
 options = { comment = "#" }
 
 # tabulation et espaces de fin
@@ -449,7 +449,7 @@ also = ["menu.plm"]
 # `shell = "sh"` ne vaut que pour les fichiers sans ligne #! (bin/lib/*.sh, tests/**/*.sh).
 [rules.shell-check]
 kind = "shell-check"
-files = ["bin/**", "tests/**/*.sh"]
+files = ["bin/**", "tests/**/*.sh", "dots/**/*.sh"]
 exclude = ["bin/bluetooth-mpris", "bin/equalizer", "bin/keyboard-watch", "bin/voice-bands", "bin/media-key", "bin/lib/portal-picker.py"]
 options = { shell = "sh" }
 

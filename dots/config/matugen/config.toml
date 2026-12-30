@@ -1,0 +1,9 @@
+# Colors of the applications, computed from the wallpaper. The menu has its own configuration
+# and runs this one after it. Add your applications here.
+[config]
+swatch_fallback = true
+
+[templates.foot]
+input_path = "templates/foot-colors.ini"
+output_path = "~/.config/foot/colors.ini"
+post_hook = "sh ~/.config/matugen/hooks/foot-reload.sh"
