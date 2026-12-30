@@ -77,7 +77,6 @@ Le moteur parle lui-même au système par D-Bus et d'autres interfaces directes 
 | Touches de luminosité et rétroéclairage du clavier | `brightnessctl` | facultatif |
 | Veilleuse | hyprsunset | facultatif |
 | Mise en veille de l'écran | hypridle | facultatif : sans lui, le menu signale qu'il manque |
-| Secours de l'écran de verrouillage | hyprlock | facultatif : utilisé si le verrou pleamar échoue |
 | Veille, redémarrage, arrêt | elogind (`loginctl`) | obligatoire pour ces boutons |
 | Demandes de droits administrateur | polkit | facultatif |
 | Scripts | `sh`, `bash`, Python 3 | obligatoire (Python : égaliseur, voix, choix de dossier, suivi du clavier) |
@@ -130,7 +129,7 @@ Une nouvelle capture s'affiche en vignette sur l'accueil : l'enregistrer, la cop
 
 ### Écran de verrouillage
 
-La session s'ouvre verrouillée ; taper son mot de passe. Après trop d'échecs, le compte est bloqué un moment (`pam_faillock`). Si l'écran de verrouillage du menu échoue, `bin/lock` utilise `hyprlock`.
+La session s'ouvre verrouillée ; taper son mot de passe. Après trop d'échecs, le compte est bloqué un moment (`pam_faillock`). Si l'écran de verrouillage s'arrête, `bin/lock` le relance et l'écran reste verrouillé.
 
 ## Fichiers
 

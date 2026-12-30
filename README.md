@@ -79,7 +79,6 @@ The engine itself talks to the system by D-Bus and other direct interfaces: `iwd
 | Brightness keys and keyboard backlight | `brightnessctl` | optional |
 | Night light | hyprsunset | optional |
 | Screen sleep | hypridle | optional: without it, the menu says it is missing |
-| Lock screen fallback | hyprlock | optional: used if the pleamar lock fails |
 | Suspend, restart, power off | elogind (`loginctl`) | required for these buttons |
 | Administrator prompts | polkit | optional |
 | Scripts | `sh`, `bash`, Python 3 | required (Python: equalizer, voice, folder chooser, keyboard watch) |
@@ -132,7 +131,7 @@ A new capture shows as a tile on the home page: save it, copy it, edit it or dro
 
 ### Lock screen
 
-The session starts locked; type your password. After too many failures the account is blocked for a while (`pam_faillock`). If the lock screen of the menu fails, `bin/lock` uses `hyprlock`.
+The session starts locked; type your password. After too many failures the account is blocked for a while (`pam_faillock`). If the lock screen stops, `bin/lock` starts it again and the screen stays locked.
 
 ## Files
 
